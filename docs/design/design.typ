@@ -4,7 +4,7 @@
 #let body = [
   #section(title: "Foundation", lead: "Retrace records application messages, delivers durable sessions and reconstructs them for inspection.", body: [
     #goal(title: "Follow a session across capture, storage and replay")[A developer can reproduce an application state from a web or Tauri session, search recordings by user reference, and replay a recording after the collector restarts.]
-    #goal(title: "Distribute three packages from one Git revision")[The portable core, the JavaScript frontend and the BEAM server install from one repository and share one revision.]
+    #goal(title: "Keep three packages on one source revision")[The portable core, the JavaScript frontend and the BEAM server live in one repository and share one revision.]
     #no-goal(title: "Universal screen recording")[Retrace reconstructs explicitly recorded application state. It does not capture pixels, operating-system dialogs, arbitrary DOM mutations or native screens.]
     #no-goal(title: "A hosted deployment policy")[Deployment authentication, tenant isolation, retention schedules and consent policy are application and host decisions, and the examples are local development hosts.]
     #invariant(title: "Acknowledgement follows durable commit", enforcement: "partial")[An #term("term-acknowledgement") means PostgreSQL committed the immutable #term("term-batch"). An object-store failure cannot erase that accepted copy.]
@@ -58,9 +58,8 @@
       [The root package has no Lustre, Tauri, database or network import. The examples use PostgreSQL 16, a caller-configured S3-compatible service, Mist on BEAM and a shared Lustre frontend for browser and Tauri, with Nix supplying the development tools. #adr(1)],
     )
   ])
-  #section(title: "Distribution and verification", lead: "Retrace has three Hex packages, and each kind of evidence is reported separately.", body: [
+  #section(title: "Packages and verification", lead: "Retrace has three packages, and each kind of evidence is reported separately.", body: [
     #points(
-      [The release distribution consists of `retrace`, `retrace_frontend` and `retrace_server` on Hex at one coordinated version. An application declares compatible package requirements and commits its `manifest.toml` to retain the resolved versions. The packages are experimental, so an application reviews changes before upgrading. #adr(20)],
       [An application declares only the packages it imports: the portable core with the frontend for a Lustre browser or Tauri application, and the core with the server for a backend. The core runs on the Erlang and JavaScript targets, the frontend targets JavaScript and the server targets Erlang. Libraries the application imports directly, such as Lustre, remain its own dependencies.],
       [The repository gate tests both core targets, builds every consumer and both examples, and runs the frontend and artifact tests. A separate Git source consumer gate creates temporary projects outside the repository and runs core reconstruction on both targets, frontend adapter construction on JavaScript and server object-store composition on Erlang. It uses the committed revision, and it exercises no browser, native shell, database or cloud service.],
       [Usage is shown as compiled, runnable examples, never as a prose guide. Every usage topic has a check that fails when the library's API or behavior moves. #adr(17) The #lnk("../../examples/README.md")[usage topics] list each topic with its source and check.],
@@ -71,7 +70,6 @@
       [Simulator evidence is separate from browser evidence. The retained Simulator scenario drives the embedded Tauri build with native UI input, uploads through the native queue to the loopback collector, and replays that stored session in a desktop browser. It supports no claim about physical devices, background delivery or power-loss durability.],
       [A native desktop smoke check drives the real WebView, native store plugin, Rust command and upload with supplied render frames, because a hidden automation WebView pauses animation frames. It is excluded from ordinary builds and says nothing about mobile lifecycle or signing.],
       [A physical phone reaches a collector only through an endpoint compiled into its frontend, and the loopback default points at the phone itself. The mobile network policy and content security policy must permit that endpoint, and any bridge to the development collector needs an explicit access policy because the collector is open to local callers unless a bearer token is configured. The session ID found and replayed on a desktop browser is the only confirmation that a phone uploaded a session.],
-      [A Hex release comes from a checked source commit with immutable release tags. Before publication, production dependencies use Hex version requirements; published archives are then verified through independent consumers. Git source consumer checks remain separate evidence and do not establish Hex installation. #adr(20)],
       [Evidence limits stay explicit. The local object store test is no cloud deployment or power-failure test, and a successful build or installation establishes no phone upload. #adr(12)],
     )
   ])
