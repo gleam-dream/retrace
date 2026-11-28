@@ -12,8 +12,8 @@
     #principle(title: "Keep viewer, artifact and application as separate owners", lens: "composition")[The viewer owns session navigation, playback time and artifact selection. The application owns codecs, reduction, the view and presentation projection, and the host owns storage, authorization and artifact policy.]
   ])
   #pending-ledger(
-    pending-entry(title: "Playback and example statements carried over from retired guides", kind: "verify", since: "2026-10-17")[
-      The statements on playback timing, viewport scaling and the two example applications come from retired guides. This review confirmed the viewer budgets, the frame channel rules and the build identity recipe, and not playback timing or viewport scaling.
+    pending-entry(title: "Viewport scaling and example statements carried over from retired guides", kind: "verify", since: "2026-10-17")[
+      The statements on the two example applications come from retired guides, and this review did not verify them. Playback timing is exercised: timeline unit tests cover gaps, equal-time order, speed and the end clamp, and the browser check keeps a recorded three-second idle gap and shows the playhead advancing at real speed. The browser check also confirms that the replay frame takes the recorded viewport width. The viewer scales the frame to fit, pauses when hidden and restores the time from its link in code, but no check asserts the scale, the pause or the link.
     ],
   )
   #section(title: "Replay modules and frames", lead: "An optional companion reconstructs bounded ranges using application-native types and a shared inert view.", body: [

@@ -12,8 +12,8 @@
     #principle(title: "The application owns safe meaning", lens: "composition")[Applications select replay-safe messages, state projections, codecs, user references and #term("term-replay-contract") identifiers before capture. Reducer determinism and purity are application obligations that function types cannot prove.]
   ])
   #pending-ledger(
-    pending-entry(title: "Native store and capture statements carried over from retired guides", kind: "verify", since: "2026-10-17")[
-      The statements on Tauri native store durability, one writing window per queue and the capture failure paths come from retired guides. This review confirmed the batch limits, the five-second upload deadline and the acknowledgement check, and not the native store behavior.
+    pending-entry(title: "Native store restart and capture statements carried over from retired guides", kind: "verify", since: "2026-10-17")[
+      The statements on the capture failure paths come from retired guides, and this review did not verify them. It confirmed the batch limits, the five-second upload deadline and the acknowledgement check. The native store adapter matches its statements in code: a save resolves only after the plugin's save completes, and writes are serialized within one adapter, with no lock across windows or processes. The native smoke check saves and drains through that store, but no check restarts the application to show that saved batches survive.
     ],
   )
   #section(title: "Session and recording cursor", lead: "Pure values retain application types and report invalid history without advancing a player.", body: [
