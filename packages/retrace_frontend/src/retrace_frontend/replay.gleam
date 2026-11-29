@@ -27,7 +27,7 @@ pub type ReplayModule(model, message, error) {
     reduce: fn(model, message) -> Result(model, error),
     equal: fn(model, model) -> Bool,
     view: fn(model) -> Element(message),
-    viewport: fn(model) -> FrameSize,
+    frame_size: fn(model) -> FrameSize,
     label: fn(wire.Event) -> String,
   )
 }
@@ -167,7 +167,7 @@ pub fn describe(
   snapshots: List(Snapshot(model)),
 ) -> String {
   json.array(snapshots, fn(snapshot) {
-    let viewport = app.viewport(snapshot.model)
+    let frame_size = app.frame_size(snapshot.model)
     json.object([
       #("sequence", json.int(snapshot.sequence)),
       #("elapsed", json.int(snapshot.elapsed_ms)),
@@ -176,8 +176,8 @@ pub fn describe(
       #(
         "viewport",
         json.object([
-          #("width", json.int(viewport.width)),
-          #("height", json.int(viewport.height)),
+          #("width", json.int(frame_size.width)),
+          #("height", json.int(frame_size.height)),
         ]),
       ),
     ])

@@ -149,7 +149,7 @@ pub fn replay_module() -> replay.ReplayModule(Stock, Command, Refusal) {
     reduce: reduce,
     equal: fn(a, b) { a == b },
     view: view,
-    viewport: fn(_) { replay.FrameSize(900, 600) },
+    frame_size: fn(_) { replay.FrameSize(900, 600) },
     label: fn(event) {
       case event.kind {
         "receive" -> "Received a notebook"

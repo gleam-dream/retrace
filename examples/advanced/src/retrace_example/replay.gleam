@@ -10,7 +10,7 @@ pub fn module() -> replay.ReplayModule(domain.Model, domain.Message, String) {
     reduce: domain.reduce,
     equal: fn(a, b) { a == b },
     view: screen.view,
-    viewport: fn(model) {
+    frame_size: fn(model) {
       replay.FrameSize(model.viewport.width, model.viewport.height)
     },
     label: fn(event) {
