@@ -1,6 +1,6 @@
 # Validate behavior without repository policy gates
 
-<a id="adr-0019"></a>
+<a id="adr-0023"></a>
 
 ## Decision
 

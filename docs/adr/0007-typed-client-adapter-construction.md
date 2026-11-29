@@ -26,3 +26,5 @@ provider errors and recovery. Exactly two adoption examples remain.
 
 No generic task framework, archive module, public manifest schema, builder helper,
 new external dependency or changed portable recording core is introduced.
+
+Superseded in part by [ADR 0008](0008-consolidate-frontend-package.md): `retrace_client` was merged into `retrace_frontend`, and the adapter module described here is now `retrace_frontend/client/adapter`. The adapter decision itself is unchanged.

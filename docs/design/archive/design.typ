@@ -17,7 +17,7 @@
   ])
   #pending-ledger(
     pending-entry(title: "Publication, fence and recovery statements carried over from retired guides", kind: "verify", since: "2026-10-17")[
-      The rules for the publication lock, the fence snapshot, plan recovery and late-object reconciliation come from retired guides. This review confirmed the numeric limits (1000 entries, 32 MiB, sixteen concurrent reads, eight keys per pass) and the generation states. Server checks now exercise attempt admission, fencing and resolution against a controlled provider (ADR 0019); plan recovery after a crash and the behavior of a real provider remain unverified.
+      The rules for the publication lock, the fence snapshot, plan recovery and late-object reconciliation come from retired guides. This review confirmed the numeric limits (1000 entries, 32 MiB, sixteen concurrent reads, eight keys per pass) and the generation states. Server checks now exercise attempt admission, fencing and resolution against a controlled provider (ADR 0019); segment checks show a fresh worker with a fresh adapter resuming a persisted plan after a failed upload and a failed verification. A worker killed during its PUT is exercised only for erasure, not for resuming its plan, and the behavior of a real provider remains unverified.
     ],
   )
   #section(title: "Admission", lead: "The server serializes admission per session and distinguishes duplicates from conflicts.", body: [

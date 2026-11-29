@@ -42,7 +42,10 @@ pub type Error(error) {
 // JavaScript exact integer bound; the candidate contract is portable to BEAM.
 const max_position = 9_007_199_254_740_991
 
-/// Begin at sequence zero. The caller owns the recording ID and clock epoch.
+/// Begin at sequence zero. The caller supplies the recording ID and owns the
+/// clock epoch. Used on its own, the core leaves the choice of ID to the caller;
+/// in the `retrace_frontend` capture flow the ID is the session id the server
+/// chose when it opened the session.
 pub fn start(
   origin: Origin,
   initial: model,
