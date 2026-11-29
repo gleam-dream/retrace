@@ -1,3 +1,23 @@
+# Migrating from 0.2.0
+
+The next `retrace_frontend` release after 0.2.0 renames one replay type. `retrace`,
+`retrace_server` and the collector are unaffected, and recorded data stays compatible.
+
+## The replay frame size is `replay.FrameSize`
+
+**What changed.** `retrace_frontend/replay.Viewport(width, height)` is renamed
+`replay.FrameSize(width, height)`, and the `viewport` field of `ReplayModule` now returns
+`FrameSize`. The live observation `retrace_frontend/viewport.Viewport` keeps its name. Before,
+both modules exported a type called `Viewport` with different fields.
+
+**What to do.** Replace `replay.Viewport(` with `replay.FrameSize(` in your replay module:
+
+```gleam
+viewport: fn(model) { replay.FrameSize(model.viewport.width, model.viewport.height) },
+```
+
+The recorded metadata and the viewer are unchanged.
+
 # Migrating to 0.2.0
 
 Version 0.2.0 of `retrace`, `retrace_frontend`, `retrace_server` and the development

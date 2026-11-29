@@ -13,8 +13,10 @@ import lustre/element/html
 import retrace
 import retrace/wire
 
-pub type Viewport {
-  Viewport(width: Int, height: Int)
+/// The dimensions, in CSS pixels, that size the replay frame for one snapshot.
+/// The live observation is `retrace_frontend/viewport.Viewport`.
+pub type FrameSize {
+  FrameSize(width: Int, height: Int)
 }
 
 pub type ReplayModule(model, message, error) {
@@ -25,7 +27,7 @@ pub type ReplayModule(model, message, error) {
     reduce: fn(model, message) -> Result(model, error),
     equal: fn(model, model) -> Bool,
     view: fn(model) -> Element(message),
-    viewport: fn(model) -> Viewport,
+    viewport: fn(model) -> FrameSize,
     label: fn(wire.Event) -> String,
   )
 }

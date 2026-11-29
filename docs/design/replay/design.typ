@@ -42,14 +42,14 @@
     ]
     #points(
       [Replay owns no stored entity. #ctx("recording") owns the session, batch and checkpoint, #ctx("archive") owns the batch receipt, and the application pipeline owns the artifact manifest.],
-      [A #term("term-replay-module") is typed by model, message and error. The application supplies its codecs, deterministic reducer, equality, full view, viewport projection and event labels, and the live application and the replay entrypoint share the same view.],
+      [A #term("term-replay-module") is typed by model, message and error. The application supplies its codecs, deterministic reducer, equality, full view, #term("term-frame-size") projection and event labels, and the live application and the replay entrypoint share the same view.],
       [Two strategies use this unchanged contract. Deterministic replay shares a pure reducer and records external results as messages. Protected observation replay records accepted decisions and adopts each validated observation as the next replay state. Both feed the same view used live; neither executes the live effect interpreter.],
       [Replacing private text before rerunning business validation can change a decision: a one-character input fails a minimum-length rule while a longer protected placeholder passes it. An observation instead records the original invalid decision and field presence. Its decoder validates the observation schema and invariants, never the placeholder as business input.],
       [The application owns the observation vocabulary, presence policy, codecs, consistency rules and conversion into the shared view's input. Retrace supplies capture, range validation, inert mounting and exact build matching. Excluded text, its geometry, unrecorded decisions and external state cannot be reconstructed. Function types and inert DOM do not prevent effects hidden inside application callbacks; artifacts must omit live capabilities and use the host's isolation policy.],
       [Reconstruction validates the complete supplied range before returning snapshots. A range may begin at a nonzero checkpoint, and sequence numbers stay absolute. Every batch checkpoint is verified with the application's equality function.],
       [Typed reducer errors surface as invalid-replay failures, and decoding or compatibility failures surface as invalid-range failures. A failed call holds no mutable state, so the caller retries with corrected input.],
       [The #term("term-replay-frame") renders the application's full view inertly and ignores its messages. Cleanup removes the frame subscription and the node it owns, is idempotent, and does not rely on the Lustre single-page shutdown branch. One frame runtime serves one iframe document.],
-      [An application with a fixed viewport projects a constant viewport. An application with changing dimensions reads or observes typed viewport values (width, height, top and bottom safe-area insets) and translates them into its own event schema. Presentation fields never enter the portable core.],
+      [An application with a fixed viewport projects a constant #term("term-frame-size"). An application with changing dimensions reads or observes typed viewport values (width, height, top and bottom safe-area insets) and translates them into its own event schema. Presentation fields never enter the portable core.],
       [The viewport helper observes CSS dimensions and vertical safe areas inside browsers and Tauri WebViews and returns its cleanup. It records no operating-system sheets, keyboard pixels or arbitrary scrolling.],
     )
   ])
@@ -170,7 +170,7 @@
        [Application domain module], [Model, safe payloads, reducer, presentation observations], [Transport or effects],
        [Application screen module], [Complete view reused by live and historical entrypoints], [Viewer controls],
        [Replay companion], [Build and schema checks, checkpoints, reconstruction, inert frame], [Live effects or storage],
-       [Application replay module], [Codecs, view, labels and viewport projection], [Generic replay machinery],
+       [Application replay module], [Codecs, view, labels and frame-size projection], [Generic replay machinery],
        [Frame entrypoint], [Historical Lustre entrypoint and inert view], [Native calls or capture],
        [Timeline module], [Time-to-state selection and marker grouping], [Timers, storage or the DOM],
        [Viewer module], [Default interface, frame lifecycle, playback clock], [Collector or artifact policy],

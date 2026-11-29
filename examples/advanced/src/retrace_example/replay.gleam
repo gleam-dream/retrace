@@ -11,7 +11,7 @@ pub fn module() -> replay.ReplayModule(domain.Model, domain.Message, String) {
     equal: fn(a, b) { a == b },
     view: screen.view,
     viewport: fn(model) {
-      replay.Viewport(model.viewport.width, model.viewport.height)
+      replay.FrameSize(model.viewport.width, model.viewport.height)
     },
     label: fn(event) {
       case event.kind {

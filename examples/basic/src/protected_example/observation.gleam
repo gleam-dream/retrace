@@ -152,7 +152,7 @@ pub fn replay_module() -> replay.ReplayModule(Observation, Observation, String) 
       screen.view(state, display)
       |> element.map(fn(_) { state })
     },
-    viewport: fn(_) { replay.Viewport(900, 600) },
+    viewport: fn(_) { replay.FrameSize(900, 600) },
     label: fn(_) { "Protected observation" },
   )
 }
