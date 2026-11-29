@@ -11,7 +11,8 @@ The next `retrace_frontend` release after 0.2.0 renames one replay type. `retrac
 both modules exported a type called `Viewport` with different fields.
 
 **What to do.** In your replay module, rename the `viewport` field to `frame_size` and
-replace `replay.Viewport(` with `replay.FrameSize(`:
+replace `replay.Viewport(` with `replay.FrameSize(`. Rename type annotations and imports
+that name the type, such as `-> replay.Viewport`, to `FrameSize` too:
 
 ```gleam
 frame_size: fn(model) { replay.FrameSize(model.viewport.width, model.viewport.height) },
