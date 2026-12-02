@@ -1,6 +1,10 @@
 # Retrace frontend
 
-> **Version 0.2.0 is a breaking release.** It works only with `retrace` 0.2.0 and a 0.2.0
+> **Version 0.3.0 is a breaking release:** `replay.Viewport` is `replay.FrameSize`, and the
+> `viewport` field of `ReplayModule` is `frame_size`. It still works with `retrace` 0.2 and a
+> 0.2 collector or `retrace_server`.
+>
+> **Version 0.2.0 was a breaking release.** It works only with `retrace` 0.2.0 and a 0.2.0
 > collector or `retrace_server`; see the [migration guide](https://github.com/gleam-dream/retrace/blob/main/docs/MIGRATION.md).
 >
 > - `capture.start` takes `wire.Metadata` and a flush window; `capture.session` and
@@ -42,7 +46,7 @@ Add the frontend and core packages from Hex to `gleam.toml`:
 ```toml
 [dependencies]
 retrace = ">= 0.2.0 and < 0.3.0"
-retrace_frontend = ">= 0.2.0 and < 0.3.0"
+retrace_frontend = ">= 0.3.0 and < 0.4.0"
 ```
 
 Commit `gleam.toml` and `manifest.toml` to retain the resolved versions.

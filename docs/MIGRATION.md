@@ -1,6 +1,7 @@
-# Migrating from 0.2.0
+# Migrating `retrace_frontend` from 0.2 to 0.3
 
-The next `retrace_frontend` release after 0.2.0 renames one replay type. `retrace`,
+`retrace_frontend` 0.3.0 renames one replay type. Change its dependency to
+`retrace_frontend = ">= 0.3.0 and < 0.4.0"`. `retrace`,
 `retrace_server` and the collector are unaffected, and recorded data stays compatible.
 
 ## The replay frame size is `replay.FrameSize`

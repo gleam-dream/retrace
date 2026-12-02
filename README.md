@@ -13,6 +13,10 @@
 >
 > The core `retrace` package only gains functions in `retrace/wire`; applications that use
 > only the core need no code change.
+>
+> **`retrace_frontend` 0.3.0 is a breaking release** of the frontend package alone: the replay
+> type `replay.Viewport` is `replay.FrameSize`, and the `viewport` field of `ReplayModule` is
+> `frame_size`. `retrace`, `retrace_server` and the collector stay on 0.2.
 
 [![CI](https://github.com/gleam-dream/retrace/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gleam-dream/retrace/actions/workflows/ci.yml)
 [![retrace on Hex](https://img.shields.io/hexpm/v/retrace?label=Hex%3A%20retrace)](https://hex.pm/packages/retrace)
@@ -83,7 +87,7 @@ A browser or Tauri application typically starts with these lines in `gleam.toml`
 ```toml
 [dependencies]
 retrace = ">= 0.2.0 and < 0.3.0"
-retrace_frontend = ">= 0.2.0 and < 0.3.0"
+retrace_frontend = ">= 0.3.0 and < 0.4.0"
 ```
 
 A backend uses the core and server packages:
