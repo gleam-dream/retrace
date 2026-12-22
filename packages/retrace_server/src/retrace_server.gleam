@@ -845,7 +845,7 @@ pub fn read_concurrent(
   after: Int,
   concurrency: Int,
 ) -> Result(List(Batch), Error) {
-  read_page(db, store, id, after, Some(int.clamp(concurrency, min: 1, max: 16)))
+  read_page(db, store, id, after, Some(concurrency))
 }
 
 fn read_concurrent_values(
@@ -1092,13 +1092,11 @@ pub fn archive_segment_next(
       let decoder = {
         use id <- decode.field(0, decode.string)
         use start <- decode.field(1, decode.int)
-        use end <- decode.field(2, decode.int)
-        use head <- decode.field(3, decode.int)
-        decode.success(#(id, start, end, head))
+        decode.success(#(id, start))
       }
       use candidates <- result.try(
         pog.query(
-          "SELECT c.session_id,c.start_sequence,c.end_sequence,s.sequence FROM retrace_chunks c JOIN retrace_sessions s ON s.id=c.session_id WHERE (c.payload IS NOT NULL OR c.archive_format=1) AND s.updated_at<=now()-($1 * interval '1 second') AND NOT EXISTS(SELECT 1 FROM retrace_tombstones t WHERE t.session_id=c.session_id) AND NOT EXISTS(SELECT 1 FROM retrace_archive_deferrals d WHERE d.session_id=c.session_id AND d.observed_sequence=s.sequence AND c.start_sequence>=d.start_sequence AND c.end_sequence<=d.end_sequence) ORDER BY s.updated_at,c.session_id,c.start_sequence LIMIT 1",
+          "SELECT c.session_id,c.start_sequence FROM retrace_chunks c JOIN retrace_sessions s ON s.id=c.session_id WHERE (c.payload IS NOT NULL OR c.archive_format=1) AND s.updated_at<=now()-($1 * interval '1 second') AND NOT EXISTS(SELECT 1 FROM retrace_tombstones t WHERE t.session_id=c.session_id) AND NOT EXISTS(SELECT 1 FROM retrace_archive_deferrals d WHERE d.session_id=c.session_id AND d.observed_sequence=s.sequence AND c.start_sequence>=d.start_sequence AND c.end_sequence<=d.end_sequence) ORDER BY s.updated_at,c.session_id,c.start_sequence LIMIT 1",
         )
         |> pog.parameter(pog.int(int.max(idle_seconds, 0)))
         |> pog.returning(decoder)
@@ -1132,7 +1130,7 @@ type Preparation {
 fn prepare_segment(
   db: pog.Connection,
   store: ObjectStore,
-  candidate: #(String, Int, Int, Int),
+  candidate: #(String, Int),
 ) -> Result(Prepared, Error) {
   use preparation <- result.try(snapshot_segment(db, candidate))
   case preparation {
@@ -1194,9 +1192,9 @@ fn planned_for(
 
 fn snapshot_segment(
   db: pog.Connection,
-  candidate: #(String, Int, Int, Int),
+  candidate: #(String, Int),
 ) -> Result(Preparation, Error) {
-  let #(id, candidate_start, _, _) = candidate
+  let #(id, candidate_start) = candidate
   transaction(db, fn(tx) {
     use _ <- result.try(lock_session(tx, id))
     use _ <- result.try(require_live(tx, id))
@@ -1594,7 +1592,7 @@ pub fn reclaim_next(
         use _ <- result.try(lock_session(tx, candidate.0))
         use safe <- result.try(
           pog.query(
-            "SELECT object_key FROM retrace_archive_objects a WHERE a.object_key=$1 AND a.state='retired' AND NOT EXISTS(SELECT 1 FROM retrace_chunks c WHERE c.object_key=a.object_key) AND NOT EXISTS(SELECT 1 FROM retrace_archive_objects p WHERE p.object_key=a.object_key AND p.state IN ('planned','current'))",
+            "SELECT object_key FROM retrace_archive_objects a WHERE a.object_key=$1 AND a.state='retired' AND NOT EXISTS(SELECT 1 FROM retrace_chunks c WHERE c.object_key=a.object_key)",
           )
           |> pog.parameter(pog.text(candidate.1))
           |> pog.returning(decode.field(0, decode.string, decode.success))
