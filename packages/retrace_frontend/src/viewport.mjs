@@ -1,4 +1,3 @@
-// Optional browser/Tauri observation. Applications choose their own event schema.
 export function viewport() {
   const probe = document.createElement("div");
   probe.style.cssText =

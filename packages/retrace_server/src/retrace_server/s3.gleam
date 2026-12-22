@@ -58,7 +58,7 @@ pub fn create(
   }
 }
 
-/// Idempotent deletion adapter, supplied separately to preserve existing stores.
+/// Idempotent deletion adapter.
 pub fn remove(
   credentials: bucket.Credentials,
   name: String,

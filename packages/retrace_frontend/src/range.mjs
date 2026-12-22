@@ -1,5 +1,4 @@
 // Host policy returns { batches: encodedStrings, next: absoluteSequence | null }.
-// Existing callers retain complete bounded-range loading by default.
 export async function loadRange(
   readRange,
   id,

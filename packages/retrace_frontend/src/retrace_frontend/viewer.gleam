@@ -54,7 +54,7 @@ pub fn new(source: Source, artifacts: Resolver) -> Config {
 @external(javascript, "../viewer_ffi.mjs", "mount")
 pub fn mount(config: Config, selector: String) -> Result(fn() -> Nil, String)
 
-/// HTTP routes matching retrace_server's example collector, with a ten-second
+/// HTTP routes of the development collector (support/collector), with a ten-second
 /// request deadline. Session search is bounded to the collector's first page.
 @external(javascript, "../viewer_ffi.mjs", "collector")
 pub fn collector(endpoint: String) -> Source
