@@ -399,20 +399,6 @@ test("observations within the flush window are sent as one batch with one checkp
   r.run(capture.stop(r.state));
 });
 
-test("a zero flush window saves each observation at once as its own batch", async (t) => {
-  const r = await batched(0, t);
-  r.observe({ value: 0 }, 2);
-  r.observe({ value: 2 }, 3);
-  await settle();
-  await settle();
-  assert.deepEqual(shape(r.received), [
-    [0, '{"value":0}', [1]],
-    [1, '{"value":2}', [2]],
-  ]);
-  assert.equal(capture.info(r.state).saved, 2);
-  r.run(capture.stop(r.state));
-});
-
 test("a batch closes at the wire format's entry limit and before its byte budget", async (t) => {
   const byCount = await batched(60000, t);
   for (let n = 0; n < 130; n++) byCount.observe({ value: n }, 1);

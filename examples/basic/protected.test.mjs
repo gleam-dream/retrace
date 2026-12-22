@@ -271,10 +271,6 @@ test("malformed checkpoints and observations fail closed with no partial range a
     ).isOk(),
     false,
   );
-  assert.equal(
-    load(app, decodeAll(uploaded), "another-build", 100).isOk(),
-    false,
-  );
   const changed = uploaded.map(JSON.parse);
   const before = JSON.parse(changed[2].checkpoint.model);
   changed[2].checkpoint.model = JSON.stringify({

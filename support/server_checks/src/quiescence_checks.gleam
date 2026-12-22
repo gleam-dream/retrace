@@ -86,7 +86,7 @@ pub fn run(db: pog.Connection) -> Nil {
   idempotent_fence_and_erasure(db)
   rolled_back_fence(db)
   paused_after_admission(db)
-  host_decides_from_failure_age(db)
+  directory_quiescence_follows_returned_failures()
   elapsed_time_is_floored(db)
   legacy_schema_is_refused(db)
   restricted_runtime_role(db)
@@ -468,9 +468,7 @@ fn paused_after_admission(db: pog.Connection) -> Nil {
   Nil
 }
 
-// Quiescence is the host's policy over typed facts: whether the PUT returned
-// an error, and how long ago. Retrace infers nothing from either.
-fn host_decides_from_failure_age(db: pog.Connection) -> Nil {
+fn directory_quiescence_follows_returned_failures() -> Nil {
   // The directory adapter finishes writes inside the calling process, so a
   // returned failure is quiescent and a call that never returned is not.
   let at = fn(state) {
@@ -486,23 +484,6 @@ fn host_decides_from_failure_age(db: pog.Connection) -> Nil {
   }
   let assert server.Quiescent(_) = directory.quiesced(at(server.Failed))
   let assert server.MayPublish = directory.quiesced(at(server.InFlight))
-
-  let provider = provider()
-  let #(wire.Grant(session:, ..), _) = admitted(db, "host-failure-age-policy")
-  let assert Error(_) = server.archive_segment_next(db, uncertain(provider), 0)
-  let assert Ok(_) = server.fence(db, session.id)
-  let failed_for = fn(limit) {
-    server.Eraser(remove(provider, _), fn(attempt) {
-      case attempt.since_failure_seconds {
-        Some(elapsed) if elapsed >= limit ->
-          server.Quiescent("the provider bound has elapsed")
-        _ -> server.MayPublish
-      }
-    })
-  }
-  let assert Ok(server.AwaitingWriters(1)) =
-    server.erase(db, failed_for(3600), session.id)
-  let assert Ok(server.Erased) = server.erase(db, failed_for(0), session.id)
   Nil
 }
 

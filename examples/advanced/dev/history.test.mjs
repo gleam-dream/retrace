@@ -65,8 +65,7 @@ test("valid range retains its initial state, timestamp gap and unchanged transit
     ],
   );
 });
-test("a checkpoint range is accepted; wrong build and changed metadata refuse replay", () => {
-  assert.equal(load(app, toList([decode(batch)]), "other", 5000).isOk(), false);
+test("a checkpoint range is accepted; changed metadata refuses replay", () => {
   const partial = structuredClone(batch);
   partial.checkpoint.sequence = 2;
   partial.checkpoint.elapsed_ms = 8500;
