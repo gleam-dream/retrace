@@ -5,7 +5,7 @@ project_root=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$project_root"
 gleam test --target javascript
 gleam test --target erlang
-for package in packages/retrace_frontend packages/retrace_server support/collector support/server_checks support/client_checks; do
+for package in packages/retrace_frontend packages/retrace_server support/server_checks support/client_checks; do
   (cd "$package" && gleam build)
 done
 (cd support/collector && gleam test)

@@ -38,11 +38,7 @@
           programs.gleam.enable = true;
           programs.nixfmt.enable = true;
           programs.prettier.enable = true;
-          settings.formatter.ruff-format = {
-            command = "${pkgs.ruff}/bin/ruff";
-            options = [ "format" ];
-            includes = [ "dev/*.py" ];
-          };
+          programs.ruff-format.enable = true;
         };
       in
       {
