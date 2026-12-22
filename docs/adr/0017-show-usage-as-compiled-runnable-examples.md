@@ -13,18 +13,14 @@ replay of the delivered batches, the historical replay frame, the viewer, custom
 and upload and viewer source in Gleam, build identity and preserved artifacts, and
 installation from Git. `examples/README.md` lists each topic with its source and check.
 
-README Gleam snippets are verbatim excerpts of that compiled source, joined by `// ...`
-where they skip code, and README Git dependency snippets name the real packages, paths
-and repository. `dev/readme.test.mjs` enforces both. Retrace keeps no changelog, and it
+README Gleam snippets are verbatim excerpts of that compiled source, and the shared snips
+check keeps them in step. Retrace keeps no changelog, and it
 has no external oracle or benchmark suite, so it keeps no oracle or benchmark document.
 
 ## Context
 
-The retired guides described adoption, build identity, installation, the viewer and device
-testing in prose. Prose cannot fail when a signature changes, so the guides drifted from
-the code they described. The same material as executable examples is checked by the
-repository gate and the services checks, and the design states the rules while the ADRs
-keep the reasoning.
+Prose cannot fail when a signature changes, so guides drift from the code they describe.
+Executable examples are checked by the repository gate and the services checks.
 
 ## Consequences
 
