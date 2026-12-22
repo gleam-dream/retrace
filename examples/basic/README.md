@@ -120,14 +120,8 @@ unrecorded presentation, external state or complete business history.
 `protected.test.mjs` exercises real capture and queue delivery with in-memory
 adapters. It checks private sentinels at persistence and upload boundaries,
 malformed observation refusal, checkpoint consistency and nonzero range starts.
-For a production-bundle browser check without the collector, run from the root
-after `npm --prefix examples/basic run build`:
-
-```sh
-npm --prefix examples/advanced ci
-npm --prefix examples/advanced exec playwright install chromium
-node examples/advanced/node_modules/@playwright/test/cli.js test --config dev/protected-playwright.config.mjs
-```
+The browser check needs no collector; [usage topics](../README.md#usage-topics) gives
+its command and setup.
 
 This separate browser check uses real IndexedDB and an intercepted acknowledging
 HTTP endpoint. It seeks backwards and forwards, injects malformed data, and installs
