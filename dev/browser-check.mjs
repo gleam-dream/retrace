@@ -2,7 +2,7 @@ import {
   test,
   expect,
 } from "../examples/advanced/node_modules/@playwright/test/index.mjs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 const user = `browser-${Date.now()}`,
   appUrl = process.env.RETRACE_APP_URL || "http://127.0.0.1:5190",
   viewerUrl = "http://127.0.0.1:5191",
@@ -171,14 +171,6 @@ test("browser-check", async ({ browser, context, page }) => {
   ).toEqual(before);
   expect(uploads).toBe(0);
   expect(errors).toEqual([]);
-  await writeFile(
-    ".artifacts/viewer-check/session.json",
-    JSON.stringify(
-      { id, user, entries, playback_advance_ms: elapsed },
-      null,
-      2,
-    ),
-  );
   console.log(
     `PASS offline recovery, full screen, timestamp gaps, seek, route, viewport, inert replay: ${id}`,
   );

@@ -56,10 +56,6 @@ fn open(metadata: String) -> adapter.Task(String, ProviderError) {
   })
 }
 
-pub fn defaults() -> #(client.Storage, client.Transport) {
-  #(client.browser_storage(), client.http_transport("http://127.0.0.1:4417"))
-}
-
 /// This task is built wholly in Gleam, without any native IO binding.
 pub fn immediate_receipt(body: String) -> adapter.Task(String, ProviderError) {
   adapter.defer(fn() { Ok(body) })
