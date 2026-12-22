@@ -6,10 +6,6 @@
 > - `POST /batches` takes an upload, the batch plus `token`, and answers an unproven upload `404`.
 > - A 0.1.x frontend cannot upload to it, and a 0.2.0 frontend cannot use a 0.1.x collector.
 
-[![CI](https://github.com/gleam-dream/retrace/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gleam-dream/retrace/actions/workflows/ci.yml)
-[![retrace on Hex](https://img.shields.io/hexpm/v/retrace?label=Hex%3A%20retrace)](https://hex.pm/packages/retrace)
-[![Gleam](https://img.shields.io/badge/Gleam-FFAFF3?logo=gleam&logoColor=000000)](https://gleam.run/)
-
 An unpublished development host for the collector protocol, backed by PostgreSQL
 and an S3-compatible store. It binds to loopback and has no tenant isolation.
 Applications own hosted deployment policy.
@@ -64,9 +60,8 @@ same-origin proxy that adds the header in front of the collector.
 
 `POST /sessions` takes session metadata (`user_ref`, `build`, `contract`,
 `platform`) and answers `201` with the session the collector opened and its
-write token. `POST /batches` takes an upload: a batch with that token. An upload
-whose token does not prove its session is answered `404`, as for a session that
-does not exist, so a refusal reveals nothing about other sessions.
+write token. `POST /batches` takes an upload: a batch with that token. An unproven
+upload is answered `404` ([ADR 0022](../../docs/adr/0022-issue-session-identity-and-a-write-token-on-the-server.md#adr-0022)).
 
 ## Body limit
 
