@@ -18,7 +18,3 @@ inventory supplies a local archive and a custom resolver. Custom asynchronous
 readers return cancellation, so replacing requests and disposal have explicit
 ownership. The standard path needs no application-authored telemetry FFI. Build
 metadata and business-specific native integrations remain application concerns.
-
-Retired sources, local archive copies and completed delivery briefs are deleted.
-ADRs, upstream attribution, Simulator regression inputs, recordings and historical
-application artifacts remain. No upstream PR or publication is part of this work.

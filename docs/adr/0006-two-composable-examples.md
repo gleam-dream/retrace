@@ -17,7 +17,7 @@ consumer remains an isolated test harness. Both live under support/ because
 Gleam recursively compiles dev/ and test/ within an owning package; separate
 consumer dependencies must not enter the portable core’s compilation. These relocations preserve runtime and fault
 evidence without presenting infrastructure harnesses as additional adoption
-examples. This supersedes the example folder layout described in ADRs 0003 and 0005.
+examples. This supersedes the example folder layout described in ADR 0005.
 
 No new example-specific library wrapper is introduced. Applications retain
 native domain types and pure reducers. Package defaults and public extension

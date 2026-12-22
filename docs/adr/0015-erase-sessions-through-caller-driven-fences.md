@@ -15,8 +15,7 @@ rows, at most eight keys per pass. Tombstones and object keys are retained.
 
 A PUT with an uncertain remote outcome can finish after its worker died, so a
 late object must be deletable again without making the session readable.
-Retained keys let repeated deletion reconcile it. The fence and archival share
-one transaction-scoped session lock, so archival settles before the fence.
+Retained keys let repeated deletion reconcile it.
 
 ## Consequences
 
@@ -26,4 +25,4 @@ versions, snapshots and physical deletion deadlines, because completed erasure
 does not establish removal from them. Every worker is upgraded before retention
 is enabled, since older workers ignore the fence.
 
-Superseded in part by [ADR 0019](0019-complete-erasure-only-after-uploads-quiesce.md): archival no longer settles before the fence, and erasure completes only after every admitted upload is quiescent.
+Extended by [ADR 0019](0019-complete-erasure-only-after-uploads-quiesce.md): erasure completes only after every admitted upload is quiescent.

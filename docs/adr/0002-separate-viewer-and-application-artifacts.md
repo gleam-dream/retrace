@@ -16,7 +16,5 @@ The application stores presentation observations in its existing opaque payloads
 This avoids requiring every Retrace consumer to adopt browser concepts. The
 example captures viewport, safe area and route; it cannot reconstruct OS sheets.
 
-The first player retains a bounded set of validated snapshots. This is sufficient
-for the local experiment, with explicit refusal beyond its limit. A future optional
-viewer package can own a controller and default view after a second consumer
-proves the API. Storage, authentication and artifact hosting stay caller-owned.
+The player retains a bounded set of validated snapshots and refuses beyond its
+limit. Storage, authentication and artifact hosting stay caller-owned.

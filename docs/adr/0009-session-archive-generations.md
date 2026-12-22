@@ -31,9 +31,8 @@ One pending plan can temporarily duplicate up to 32 MiB in PostgreSQL. Hosts
 must include this in storage policy. Whole-batch boundaries can leave a segment
 underfilled when the next batch would cross the event limit.
 
-Preparation reads objects outside the session lock, in bounded legacy windows,
-and rechecks sources before committing a plan. Publication holds the lock while
-PUT and verification settle. Adapters must bound I/O and tolerate independent
+Preparation reads objects outside the session lock, in bounded windows,
+and rechecks sources before committing a plan. Adapters must bound I/O and tolerate independent
 GETs. Retired objects are deleted only after a locked reference check; missing
 old sources permit one pointer refresh, while integrity failures never fall back.
 
@@ -41,13 +40,5 @@ The host owns scheduling, external resources, global capacity, authorization,
 retention and provider version/backup policy. Repeated deletion reconciles
 ambiguous late writes but does not prove that an unbounded provider request has
 stopped. No new hidden worker or stronger remote-quiescence promise is introduced.
-
-## Validation
-
-The public PostgreSQL/directory consumer exercises event boundaries, original
-batch equality, exact retry, late replacement, durable upload failure/restart,
-readback integrity, concurrent archive workers, admission during remote reads,
-fencing, stale source rejection, legacy compaction and oversized inline fallback.
-Consumer tests with a caller-owned signed S3 adapter remain separate evidence.
 
 Superseded in part by [ADR 0019](0019-complete-erasure-only-after-uploads-quiesce.md): publication admits a durable write attempt under the lock but uploads and verifies outside it, and erasure waits for uncertain attempts.
