@@ -103,4 +103,3 @@ if __name__ == "__main__":
     print(
         "PASS issued sessions refuse unproven uploads, concurrent exact retries, conflicts, order, indexed search, signed S3 archival/readback and post-archive retry"
     )
-    print("Session retained for restart verification:", session["id"])
