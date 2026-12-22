@@ -2,8 +2,7 @@
 
 <a id="adr-0020"></a>
 
-Recorded on 2026-10-26. Supersedes the Git-only distribution decision in
-[ADR 0011](0011-distribute-from-git-with-one-shared-revision.md#adr-0011).
+Recorded on 2026-10-26.
 
 ## Decision
 

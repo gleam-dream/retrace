@@ -3,8 +3,8 @@
 <a id="adr-0005"></a>
 
 On 2026-10-10 the user approved implementing capture and viewer composition
-and permanently deleting retired experiments. This supersedes ADR 0004's local
-archive retention and the example-only viewer ownership in ADR 0002.
+and permanently deleting retired experiments. This supersedes the
+example-only viewer ownership in ADR 0002.
 
 The portable core stays independent of Lustre and browsers. An optional capture
 module composes the existing client with application-owned safe codecs; the
