@@ -54,6 +54,8 @@ test("storage-browser-check: limits hold for one and for two writers", async ({
     log.push(await attempt(first.put("e", "012345678901234567890"))); // 41 bytes
     log.push(await attempt(first.put("e", "0123456789")));
     const keys = (await second.all()).map((row) => row.key).sort();
+    first.close();
+    second.close();
     return { log, keys };
   });
   assert.deepEqual(outcome.log, [
@@ -93,6 +95,7 @@ test("storage-browser-check: a save does not read the saved bodies", async ({
     for (let n = 0; n < 1000; n++) await store.put(key(n), body + n);
     const elapsed = performance.now() - started;
     const saved = (await store.all()).length;
+    store.close();
     return { bodyReads: bodyReads - opened - 1, elapsed, saved };
   });
   console.log(

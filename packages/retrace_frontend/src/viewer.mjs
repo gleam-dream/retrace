@@ -316,7 +316,8 @@ export function createViewer(
     } else if (data.type === "error") fail(String(data.body));
     else if (data.type === "loaded") {
       clearTimeout(timeout);
-      const previousTime = requestedTime ?? time;
+      const previousTime =
+        requestedTime ?? (loaded ? time : Number(frame.dataset.startTime || 0));
       try {
         events = JSON.parse(data.body);
         if (
@@ -478,6 +479,7 @@ export function createViewer(
         `${id} · ${artifact.development ? "mutable development build" : build}`;
       frame.name = `retrace:${token}`;
       frame.dataset.recording = JSON.stringify(batches);
+      frame.dataset.startTime = String(startTime);
       if (frameMode === "opaque") frame.srcdoc = artifact.isolated_html;
       else {
         target.searchParams.set("token", token);
