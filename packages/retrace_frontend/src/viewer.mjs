@@ -396,7 +396,6 @@ export function createViewer(
     frameLoading = false;
     rangeError = "";
     loaded = false;
-    requestedTime = undefined;
     retry.hidden = true;
     selected = id;
     time = startTime;
@@ -444,15 +443,9 @@ export function createViewer(
         if (generation !== request || disposed) return;
         batches = all;
       }
-      if (generation !== request || disposed) return;
       if (!batches.length)
         throw Error("This session has no recorded events yet. Try reloading.");
       const session = JSON.parse(batches[0]).session;
-      if (
-        session.id !== id ||
-        batches.some((b) => JSON.parse(b).session.id !== id)
-      )
-        throw Error("Storage returned a different session.");
       const artifact = await resolveArtifact(session, {
         signal: reading.signal,
       });
