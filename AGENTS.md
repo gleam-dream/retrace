@@ -12,7 +12,7 @@ Read `docs/design/design.typ` and the context designs under `docs/design/`, the 
 
 - When updating dependency pins, reconcile affected `manifest.toml` files in examples, consumers and nested packages through Gleam, then run the full repository gate; updating the root lock alone is insufficient.
 
-CI runs on pushes to `main`, pull requests and manual dispatch. It runs `nix flake check`, the imported design check, and `nix develop --command bash dev/check.sh`, including the example packages.
+CI runs on pushes to `main`, pull requests and manual dispatch. It runs `nix flake check`, the imported design check, the README snips check, `nix develop --command bash dev/check.sh` (including the example packages) and `dev/git-consumer-check.sh`.
 
 Run inside `nix develop`. Native builds, browser tests, database tests and remote-cloud tests are distinct evidence, so report which ran.
 
@@ -55,12 +55,7 @@ If Playwright's Chromium is missing, run `npx playwright install chromium` in `e
 
 ## Optional design rendering
 
-When rendering or exporting design documentation, run commands sequentially because they share the generated `.render` workspace:
-
-```sh
-nix run .#design-gate-render -- docs/design docs/design/design-layer.pdf
-nix run .#design-gate-context -- docs/design --estimate
-```
+Run the design commands below one at a time; they share the generated `.render` workspace.
 
 <!-- agent-skills:begin -->
 <!-- framework-commit: cab7c0590036edaa66d8430cc5016399a9fd2c71 origin: git@github.com:lostbean/skills.git -->
