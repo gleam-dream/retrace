@@ -27,11 +27,3 @@ lifetimes, safe projections, native setup and artifact selection. Custom storage
 transport, source and resolver callbacks remain independently replaceable.
 Wire formats, replay protocol, build identity and historical artifacts are unchanged.
 No analytics, archive or build-metadata framework is introduced.
-
-## Validation
-
-Both maintained examples and the separate typed-adapter consumer use the new
-package and module paths. Existing reconstruction, adapter failure/cancellation,
-viewer and browser tests exercise their retained behavior. Browser-only bundling
-continues to reject native plugin imports. Native runtime testing remains distinct
-from JavaScript build and browser evidence.
