@@ -23,7 +23,6 @@ export async function openTauri(name, maxItems, maxBytes) {
         await store.delete(key);
         await store.save();
       }),
-    close() {},
   };
 }
 export const tauriStorage = () => openTauri;

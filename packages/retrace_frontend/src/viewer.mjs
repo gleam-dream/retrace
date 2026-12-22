@@ -316,8 +316,7 @@ export function createViewer(
     } else if (data.type === "error") fail(String(data.body));
     else if (data.type === "loaded") {
       clearTimeout(timeout);
-      const previousTime =
-        requestedTime ?? (loaded ? time : Number(frame.dataset.startTime || 0));
+      const previousTime = requestedTime ?? time;
       try {
         events = JSON.parse(data.body);
         if (
@@ -396,7 +395,6 @@ export function createViewer(
     frameLoading = false;
     rangeError = "";
     loaded = false;
-    requestedTime = undefined;
     retry.hidden = true;
     selected = id;
     time = startTime;
@@ -444,15 +442,9 @@ export function createViewer(
         if (generation !== request || disposed) return;
         batches = all;
       }
-      if (generation !== request || disposed) return;
       if (!batches.length)
         throw Error("This session has no recorded events yet. Try reloading.");
       const session = JSON.parse(batches[0]).session;
-      if (
-        session.id !== id ||
-        batches.some((b) => JSON.parse(b).session.id !== id)
-      )
-        throw Error("Storage returned a different session.");
       const artifact = await resolveArtifact(session, {
         signal: reading.signal,
       });
@@ -486,7 +478,6 @@ export function createViewer(
         `${id} · ${artifact.development ? "mutable development build" : build}`;
       frame.name = `retrace:${token}`;
       frame.dataset.recording = JSON.stringify(batches);
-      frame.dataset.startTime = String(startTime);
       if (frameMode === "opaque") frame.srcdoc = artifact.isolated_html;
       else {
         target.searchParams.set("token", token);

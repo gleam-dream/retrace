@@ -437,9 +437,6 @@ export const css = `:where(.retrace-viewer) *{
     height: 660px;
     flex: none;
   }
-:where(.retrace-viewer) .transport{
-    position: static;
-  }
 :where(.retrace-viewer) .topbar{
     padding: 0 20px;
   }

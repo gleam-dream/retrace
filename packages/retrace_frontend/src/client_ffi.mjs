@@ -103,7 +103,6 @@ async function openStorage(name, maxItems, maxBytes) {
       transaction("readwrite", (store) => store.delete(key)).then(() =>
         forget(key),
       ),
-    close: () => db.close(),
   };
 }
 
