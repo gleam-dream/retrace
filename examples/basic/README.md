@@ -85,24 +85,6 @@ decisions. The inventory topic shares its pure reducer and view. The
 `RequestDevice`. Choose protected observations when excluded inputs prevent
 recomputing decisions. Both strategies use the unchanged `ReplayModule` contract.
 
-The concrete integration evidence is Dash at source revision
-`1468390b16437a53a727ccd0b55946cddb752bc3`. Its
-`frontend/app/src/dash_app/customer_projection.gleam` projects accepted before/after
-transitions, `customer_diagnostic.gleam` records finite decisions and adopts the
-snapshot, and `customer_frame.gleam` uses Retrace's existing replay module.
-`frontend/app/test/customer_diagnostic_test.gleam` checks private sentinels,
-explicit decisions, malformed data and build refusal; the owning contract is
-`docs/design/diagnostics/design.typ`. That checkout has no `customer_state.gleam`,
-`customer_view.gleam` or `protected_field.gleam`, and its diagnostic module still
-contains a separate view. This topic demonstrates the requested shared-view
-pattern without claiming those absent modules were inspected.
-
-The reusable addition is capture's failure handling for a fallible typed
-projection. Dash's customer categories, eligibility and account rules, field
-classification, presentation choices, schema invariants and live commands remain
-application-owned. Presence and observation adoption need only ordinary application
-types and functions; Retrace needs no second view system or customer vocabulary.
-
 Privacy classification, presence policy, allowed decision categories and schema
 invariants remain explicit application responsibilities. The example rejects
 unknown fields, versions, categories, missing fields and inconsistent decisions.
