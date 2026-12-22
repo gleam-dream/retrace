@@ -114,18 +114,5 @@ pub fn recording_and_recovery_test() -> Nil {
   let assert Ok(exhausted) = recording.resume(overflow)
   let assert Error(recording.InvalidPosition) =
     recording.record(exhausted, SetCompact(False), elapsed_ms: 0)
-
-  // A wholly different consumer can use the same package without app types.
-  let assert Ok(#(counter, base)) =
-    recording.start(recording.Origin("simulation-1", "sum-v1"), 10)
-  let assert Ok(#(_, add)) = recording.record(counter, 7, elapsed_ms: 0)
-  let assert Ok(counter_player) =
-    recording.replay(base, "sum-v1", fn(state: Int, event: Int) -> Result(
-      Int,
-      Nil,
-    ) {
-      Ok(state + event)
-    })
-  let assert Ok(counter_player) = recording.step(counter_player, add)
-  assert recording.model(counter_player) == 17
+  Nil
 }

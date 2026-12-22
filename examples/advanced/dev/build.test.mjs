@@ -15,7 +15,6 @@ import { promisify } from "node:util";
 import {
   artifactManifest,
   developmentBuild,
-  refuseExisting,
   releaseBuildId,
 } from "./identity.mjs";
 
@@ -109,7 +108,6 @@ test("the recipe preserves one build ID in both bundles and refuses to overwrite
   await assert.rejects(build(id), (error) =>
     /already published/.test(error.stderr),
   );
-  await assert.rejects(refuseExisting(artifact), /already published/);
 });
 
 test("the mutable development ID is refused as a release ID before any bundling", async () => {

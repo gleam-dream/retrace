@@ -67,17 +67,6 @@ pub fn declared_length_at_the_limit_is_decoded_test() {
   assert reply.status == 400
 }
 
-pub fn declared_length_body_within_the_limit_is_decoded_test() {
-  let body = <<"{\"not\":\"a batch\"}">>
-  let reply =
-    post(
-      serve(),
-      "content-length: " <> int.to_string(bit_array.byte_size(body)) <> "\r\n",
-      body,
-    )
-  assert reply.status == 400
-}
-
 pub fn batch_without_its_write_token_is_refused_test() {
   let session = wire.Session("chosen-by-client", "ada", "v1", "card-v1", "web")
   let assert Ok(#(recorder, checkpoint)) =

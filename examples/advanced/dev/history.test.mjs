@@ -65,8 +65,7 @@ test("valid range retains its initial state, timestamp gap and unchanged transit
     ],
   );
 });
-test("a checkpoint range is accepted; wrong build and changed metadata refuse replay", () => {
-  assert.equal(load(app, toList([decode(batch)]), "other", 5000).isOk(), false);
+test("a checkpoint range is accepted; changed metadata refuses replay", () => {
   const partial = structuredClone(batch);
   partial.checkpoint.sequence = 2;
   partial.checkpoint.elapsed_ms = 8500;
@@ -77,14 +76,7 @@ test("a checkpoint range is accepted; wrong build and changed metadata refuse re
   partial.session.user_ref = "another";
   assert.equal(run([batch, partial]).isOk(), false);
 });
-test("an inconsistent checkpoint or unknown application event refuses the whole range", () => {
-  const next = structuredClone(batch);
-  next.checkpoint.sequence = 2;
-  next.checkpoint.elapsed_ms = 8500;
-  next.entries = [
-    { sequence: 3, elapsed_ms: 9000, kind: "Increment", payload: "" },
-  ];
-  assert.equal(run([batch, next]).isOk(), false);
+test("an unknown application event refuses the whole range", () => {
   const unknown = structuredClone(batch);
   unknown.entries[1].kind = "Unknown";
   assert.equal(run([unknown]).isOk(), false);

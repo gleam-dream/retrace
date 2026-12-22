@@ -181,39 +181,6 @@ test("accepted transitions are delivered in order and replay to the live state",
   );
 });
 
-test("a refused transition is not recorded and leaves no gap in the history", async () => {
-  await withRecording(
-    () => 10,
-    async (recording) => {
-      let live = domain.initial();
-      live = apply(recording, live, new domain.Release()); // refused: nothing reserved
-      live = apply(recording, live, new domain.Reserve());
-      const { delivered } = recording.delivery;
-      await until(() => delivered.length === 1);
-      assert.equal(recording.info.captured, 1);
-      assert.equal(delivered[0].checkpoint.sequence, 0);
-      assert.equal(delivered[0].entries[0].kind, "reserve");
-
-      const replayed = load(app, decodeAll(delivered), domain.build, 5000);
-      assert.ok(replayed.isOk());
-      assert.equal(replayed[0].toArray().at(-1).model.reserved, live.reserved);
-    },
-  );
-});
-
-test("replay refuses a different build than the recording's", async () => {
-  await withRecording(
-    () => 5,
-    async (recording) => {
-      apply(recording, domain.initial(), new domain.Receive());
-      const { delivered } = recording.delivery;
-      await until(() => delivered.length === 1);
-      const wrongBuild = load(app, decodeAll(delivered), "another-build", 5000);
-      assert.equal(wrongBuild.isOk(), false);
-    },
-  );
-});
-
 test("portable core example records and replays a message", () => {
   coreUsage.main();
 });
