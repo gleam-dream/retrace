@@ -1,13 +1,13 @@
 // Real-browser gate for the packaged IndexedDB queue; needs no service.
 // npm --prefix examples/advanced test -- storage-browser-check
-// RETRACE_CLIENT_FFI=/path/to/client_ffi.mjs times another revision.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { test } from "../examples/advanced/node_modules/@playwright/test/index.mjs";
-const source =
-  process.env.RETRACE_CLIENT_FFI ||
-  new URL("../packages/retrace_frontend/src/client_ffi.mjs", import.meta.url);
+const source = new URL(
+  "../packages/retrace_frontend/src/client_ffi.mjs",
+  import.meta.url,
+);
 let origin;
 const server = createServer(async (request, response) => {
   if (request.url === "/client_ffi.mjs") {
@@ -102,5 +102,5 @@ test("storage-browser-check: a save does not read the saved bodies", async ({
     `1000 saves of 4 KB into IndexedDB: wall_ms=${outcome.elapsed.toFixed(0)} whole_store_reads=${outcome.bodyReads}`,
   );
   assert.equal(outcome.saved, 1000);
-  if (!process.env.RETRACE_CLIENT_FFI) assert.equal(outcome.bodyReads, 0);
+  assert.equal(outcome.bodyReads, 0);
 });
