@@ -109,8 +109,7 @@ fn collect(
           process.send(messages, Completed(process.self(), result))
         })
       // Each bounded invocation retains a cleanup frame for every worker it
-      // starts. This also unwinds on a coordinator exception, without a process
-      // dictionary or a custom Erlang receive loop.
+      // starts. This also unwinds on a coordinator exception.
       use <- exception.defer(fn() { stop(worker) })
       collect(
         rest,

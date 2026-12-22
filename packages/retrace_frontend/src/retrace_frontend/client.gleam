@@ -109,7 +109,7 @@ pub type Storage
 
 /// The collector connection: it opens sessions and uploads encoded batches,
 /// returning the grant and acknowledgement JSON. Construct one through
-/// retrace_frontend/client/adapter or use a provided transport. No reducer runs here.
+/// retrace_frontend/client/adapter or use a provided transport.
 pub type Transport
 
 @external(javascript, "../client_ffi.mjs", "browserStorage")

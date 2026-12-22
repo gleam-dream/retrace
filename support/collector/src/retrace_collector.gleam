@@ -340,7 +340,6 @@ fn read_chunks(
   }
 }
 
-// Reads a bounded JSON body and decodes it before `next` sees it.
 fn read_json(
   req: Request(mist.Connection),
   limit: Int,

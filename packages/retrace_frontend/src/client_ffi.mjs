@@ -10,7 +10,6 @@ export function checkCapacity(all, key, body, maxItems, maxBytes) {
   if (existing && existing.body !== body)
     throw new Error("Conflicting local batch");
 }
-// Host-owned delivery runtime. No application reducer, native effect, or UI.
 async function openStorage(name, maxItems, maxBytes) {
   // Encoded size of every saved row by key, so that a save checks the limits
   // without reading the saved bodies. Each save first compares this index with
@@ -350,7 +349,6 @@ async function request(client, send) {
 
 const sorted = (rows) => rows.sort((a, b) => a.key.localeCompare(b.key));
 const sessionOf = (row) => JSON.parse(row.body).session.id;
-// Report a status only when it differs from the last one reported.
 function report(client, queued, detail) {
   const last = client.reported;
   if (last[0] === queued && last[1] === client.ack && last[2] === detail)

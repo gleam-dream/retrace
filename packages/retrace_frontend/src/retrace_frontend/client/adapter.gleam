@@ -1,5 +1,4 @@
 //// Construct existing client adapters from typed Gleam operations.
-//// No storage engine, upload policy, scheduler or resource owner is introduced.
 
 import retrace_frontend/client
 
@@ -34,8 +33,8 @@ pub type Store(error) {
 }
 
 /// Run synchronous work when the adapter invokes it, not during configuration.
-/// For asynchronous IO supply a Task directly; no additional task framework is
-/// needed. Side effects and failures belong inside work.
+/// For asynchronous IO supply a Task directly. Side effects and failures belong
+/// inside work.
 pub fn defer(work: fn() -> Result(value, error)) -> Task(value, error) {
   fn(reply) {
     reply(work())

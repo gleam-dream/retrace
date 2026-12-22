@@ -1394,7 +1394,7 @@ fn gather_archive(
     [chunk, ..rest] -> {
       case chunk.payload == None && chunk.format == 1 {
         True -> {
-          // Legacy objects inflate to at most 1 MiB each. Bound each window,
+          // Per-batch objects inflate to at most 1 MiB each. Bound each window,
           // then discard its cache before fetching more remote objects.
           let window =
             chunks
@@ -1517,7 +1517,7 @@ fn publish_plan(
         case active {
           False -> Ok(False)
           True -> {
-            // Retain every superseded legacy or segment key before changing pointers.
+            // Retain every superseded batch or segment key before changing pointers.
             use _ <- result.try(
               pog.query(
                 "INSERT INTO retrace_archive_objects(object_key,session_id,start_sequence,end_sequence,digest,state) SELECT object_key,session_id,min(start_sequence),max(end_sequence),min(digest),'retired' FROM retrace_chunks WHERE session_id=$1 AND start_sequence>=$2 AND end_sequence<=$3 AND object_key<>$4 GROUP BY object_key,session_id ON CONFLICT(object_key) DO NOTHING",

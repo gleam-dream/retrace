@@ -1,5 +1,4 @@
 import { toList, Result$Ok, Result$Error } from "./gleam.mjs";
-// Browser IO only. Queue rules, archive receipts and viewer reads live in Gleam.
 function attempt(work) {
   try {
     return Result$Ok(work());

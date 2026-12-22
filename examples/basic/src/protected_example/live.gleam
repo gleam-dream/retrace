@@ -89,7 +89,6 @@ pub fn project(model: Model) -> Result(observation.Observation, Nil) {
       model.locked,
       model.expanded,
     )
-  // Reuse the observation invariant check at this application boundary.
   observation.check(safe)
   |> result.map_error(fn(_) { Nil })
 }
