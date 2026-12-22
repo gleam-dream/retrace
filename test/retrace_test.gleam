@@ -97,6 +97,12 @@ pub fn recording_and_recovery_test() -> Nil {
   let assert Error(recording.InvalidOrigin) =
     recording.start(recording.Origin("", "card-v1"), Card(0, False))
 
+  // Two events in the same millisecond are both recorded and replayed.
+  let assert Ok(#(_, same_time)) =
+    recording.record(recorder, SetCompact(False), elapsed_ms: 30)
+  let assert Ok(simultaneous) = recording.step(two, same_time)
+  assert recording.model(simultaneous) == Card(120, False)
+
   // Restart capture from an application-owned durable cursor.
   let assert Ok(restarted) = recording.resume(saved)
   let assert Ok(#(_, after_restart)) =

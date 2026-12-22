@@ -76,7 +76,14 @@ test("a checkpoint range is accepted; changed metadata refuses replay", () => {
   partial.session.user_ref = "another";
   assert.equal(run([batch, partial]).isOk(), false);
 });
-test("an unknown application event refuses the whole range", () => {
+test("an inconsistent checkpoint or unknown application event refuses the whole range", () => {
+  const next = structuredClone(batch);
+  next.checkpoint.sequence = 2;
+  next.checkpoint.elapsed_ms = 8500;
+  next.entries = [
+    { sequence: 3, elapsed_ms: 9000, kind: "Increment", payload: "" },
+  ];
+  assert.equal(run([batch, next]).isOk(), false);
   const unknown = structuredClone(batch);
   unknown.entries[1].kind = "Unknown";
   assert.equal(run([unknown]).isOk(), false);
