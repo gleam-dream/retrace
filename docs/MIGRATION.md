@@ -293,6 +293,13 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   `InvalidBatch` only describes what a caller sent. A host that handles it when reading should
   handle `CorruptArchive` instead.
 
+### Databases from before 0.1.0
+
+`migrate` no longer looks for a draft database from before `retrace_server` 0.1.0, and the
+`UnsupportedSchema` error is removed. Delete it from your `case` expressions. Databases from 0.1.0
+and later are not affected. Do not run this version on an older draft: `migrate` returns `Ok`, but
+erasure fails with a `Database` error.
+
 ## Core (`retrace`)
 
 `retrace` 0.2.0 only adds to `retrace/wire`: `Metadata`, `Grant`, `Upload`,

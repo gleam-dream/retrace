@@ -101,9 +101,8 @@ honest and safe.
 
 ## Schema and database privileges
 
-`migrate` creates the schema. It has no upgrade path from earlier drafts, and it refuses a database that holds
-tombstones from before write attempts with `UnsupportedSchema`, changing nothing. Start from an empty database,
-and run every worker on this version before enabling retention, because an older worker records no attempts.
+`migrate` creates the schema, or adds what a later version needs to an existing one. Run every worker on this version
+before enabling retention, because an older worker records no attempts.
 
 A restricted runtime role needs, on `retrace_tombstones`, `retrace_deletion_objects`, `retrace_sessions`,
 `retrace_chunks`, `retrace_archive_objects`, `retrace_archive_deferrals` and `retrace_write_attempts`:

@@ -30,9 +30,6 @@ pub type ObjectStore {
 pub type Error {
   InvalidBatch(wire.Error)
   Database(pog.QueryError)
-  /// The database holds a schema from before write attempts. `migrate` refuses
-  /// it unchanged: start from an empty database.
-  UnsupportedSchema(String)
   /// The upload does not prove the write capability of an open session: the
   /// session was never opened here, or the token is not the one issued with it.
   /// Nothing was written, and the session is unchanged.
@@ -144,25 +141,8 @@ type Chunk {
   )
 }
 
-/// Create the schema. A database that already holds tombstones from before write
-/// attempts is refused with `UnsupportedSchema` before any statement runs.
+/// Create the schema, or add what a later version needs to an existing one.
 pub fn migrate(db: pog.Connection) -> Result(Nil, Error) {
-  use legacy <- result.try(
-    pog.query(
-      "SELECT to_regclass('retrace_tombstones') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('retrace_tombstones') AND attname='checked_at' AND NOT attisdropped)",
-    )
-    |> select(decode.field(0, decode.bool, decode.success), db),
-  )
-  case legacy {
-    [True] ->
-      Error(UnsupportedSchema(
-        "retrace_tombstones predates write attempts and has no upgrade path; migrate an empty database",
-      ))
-    _ -> create_schema(db)
-  }
-}
-
-fn create_schema(db: pog.Connection) -> Result(Nil, Error) {
   [
     "CREATE TABLE IF NOT EXISTS retrace_tombstones (session_id text PRIMARY KEY, fenced_at timestamptz NOT NULL DEFAULT now(), reconciled_at timestamptz, checked_at timestamptz)",
     "CREATE TABLE IF NOT EXISTS retrace_deletion_objects (session_id text NOT NULL REFERENCES retrace_tombstones(session_id), object_key text NOT NULL, deleted_at timestamptz, PRIMARY KEY(session_id,object_key))",
