@@ -145,7 +145,6 @@ type Chunk {
 pub fn migrate(db: pog.Connection) -> Result(Nil, Error) {
   [
     "CREATE TABLE IF NOT EXISTS retrace_tombstones (session_id text PRIMARY KEY, fenced_at timestamptz NOT NULL DEFAULT now(), reconciled_at timestamptz)",
-    "ALTER TABLE retrace_tombstones ADD COLUMN IF NOT EXISTS checked_at timestamptz",
     "CREATE TABLE IF NOT EXISTS retrace_deletion_objects (session_id text NOT NULL REFERENCES retrace_tombstones(session_id), object_key text NOT NULL, deleted_at timestamptz, PRIMARY KEY(session_id,object_key))",
     "CREATE TABLE IF NOT EXISTS retrace_write_attempts (
       attempt_id bigserial PRIMARY KEY, session_id text NOT NULL, object_key text NOT NULL,
@@ -166,6 +165,18 @@ pub fn migrate(db: pog.Connection) -> Result(Nil, Error) {
       session_id text NOT NULL REFERENCES retrace_sessions(id), start_sequence bigint NOT NULL,
       end_sequence bigint NOT NULL, payload text, digest text NOT NULL, object_key text NOT NULL,
       PRIMARY KEY(session_id, start_sequence))",
+    // Without this column the database is from before write attempts: an upload
+    // may be open for any key it knows. Record each as one, in the statement that
+    // adds the column, so erasure asks the host and no crash can lose the fact.
+    "DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='retrace_tombstones'::regclass AND attname='checked_at' AND NOT attisdropped) THEN
+        ALTER TABLE retrace_tombstones ADD COLUMN checked_at timestamptz;
+        INSERT INTO retrace_write_attempts(session_id,object_key)
+          SELECT session_id,object_key FROM retrace_chunks UNION SELECT session_id,object_key FROM retrace_deletion_objects;
+        UPDATE retrace_deletion_objects SET deleted_at=NULL;
+        UPDATE retrace_tombstones SET reconciled_at=NULL;
+      END IF;
+    END $$",
     "ALTER TABLE retrace_chunks ADD COLUMN IF NOT EXISTS archive_format smallint NOT NULL DEFAULT 1 CHECK(archive_format IN (1,2))",
     "CREATE TABLE IF NOT EXISTS retrace_archive_objects (
       object_key text PRIMARY KEY, session_id text NOT NULL REFERENCES retrace_sessions(id),

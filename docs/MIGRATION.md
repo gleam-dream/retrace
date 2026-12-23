@@ -295,10 +295,17 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
 
 ### Databases from before 0.1.0
 
-`migrate` now upgrades a database from before `retrace_server` 0.1.0 instead of refusing it, and a
-deletion that was begun there can finish. The `UnsupportedSchema` error is removed: delete it from
-your `case` expressions. Stop every worker of the old version first, because its uploads are not
-recorded and erasure cannot wait for them. Databases from 0.1.0 and later do not change.
+`migrate` now upgrades a database from before `retrace_server` 0.1.0 instead of refusing it. The
+`UnsupportedSchema` error is removed: delete it from your `case` expressions. Databases from 0.1.0
+and later do not change.
+
+That version did not record its uploads, so none of them is known to be over. `migrate` records one
+open upload for every stored object key and marks every deletion unfinished again, also those that
+were reported finished. They complete once your `quiesced` function answers `Quiescent` for these
+uploads. If it always answers `MayPublish`, they stay `AwaitingWriters`.
+
+Stop every worker of the old version before you run `migrate`. On a large database `migrate` can
+return `Database(QueryTimeout)`: run it again until it returns `Ok`.
 
 ## Core (`retrace`)
 

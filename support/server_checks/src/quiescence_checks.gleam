@@ -532,60 +532,69 @@ fn elapsed_time_is_floored(db: pog.Connection) -> Nil {
 // deletion it began, or reported finished, must wait for the host's word on the
 // uploads nobody recorded, and then finish.
 fn deletion_from_before_attempts_finishes(db: pog.Connection) -> Nil {
-  let assert Error(pog.TransactionRolledBack(Nil)) =
-    pog.transaction(db, fn(tx) {
-      list.each(
-        [
-          "CREATE SCHEMA before_attempts",
-          "SET LOCAL search_path TO before_attempts",
-          "CREATE TABLE retrace_tombstones (session_id text PRIMARY KEY, fenced_at timestamptz NOT NULL DEFAULT now(), reconciled_at timestamptz)",
-          "CREATE TABLE retrace_deletion_objects (session_id text NOT NULL REFERENCES retrace_tombstones(session_id), object_key text NOT NULL, deleted_at timestamptz, PRIMARY KEY(session_id,object_key))",
-          "CREATE TABLE retrace_sessions (id text PRIMARY KEY, user_ref text NOT NULL, metadata text NOT NULL, sequence bigint NOT NULL DEFAULT 0, elapsed_ms bigint NOT NULL DEFAULT 0, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())",
-          "CREATE TABLE retrace_chunks (session_id text NOT NULL REFERENCES retrace_sessions(id), start_sequence bigint NOT NULL, end_sequence bigint NOT NULL, payload text, digest text NOT NULL, object_key text NOT NULL, PRIMARY KEY(session_id, start_sequence))",
-          "INSERT INTO retrace_sessions(id,user_ref,metadata,sequence) VALUES('old','u','{}',1)",
-          "INSERT INTO retrace_chunks VALUES('old',0,1,NULL,'d','old-key')",
-          "INSERT INTO retrace_tombstones(session_id) VALUES('old')",
-          "INSERT INTO retrace_deletion_objects(session_id,object_key) VALUES('old','old-key')",
-          "INSERT INTO retrace_tombstones(session_id,reconciled_at) VALUES('reported',now())",
-          "INSERT INTO retrace_deletion_objects VALUES('reported','reported-key',now())",
-          "INSERT INTO retrace_sessions(id,user_ref,metadata,sequence) VALUES('kept','u','{}',1)",
-          "INSERT INTO retrace_chunks VALUES('kept',0,1,NULL,'d','kept-key')",
-        ],
-        fn(sql) {
-          let assert Ok(_) = pog.query(sql) |> pog.execute(tx)
-          Nil
+  let assert Ok(_) =
+    pog.query("CREATE SCHEMA before_attempts") |> pog.execute(db)
+  let assert Ok(url) = envoy.get("DATABASE_URL")
+  let assert Ok(config) =
+    pog.url_config(process.new_name("before-attempts"), url)
+  let assert Ok(started) =
+    config
+    |> pog.connection_parameter("search_path", "before_attempts")
+    |> pog.start
+  let old = started.data
+  list.each(
+    [
+      "CREATE TABLE retrace_tombstones (session_id text PRIMARY KEY, fenced_at timestamptz NOT NULL DEFAULT now(), reconciled_at timestamptz)",
+      "CREATE TABLE retrace_deletion_objects (session_id text NOT NULL REFERENCES retrace_tombstones(session_id), object_key text NOT NULL, deleted_at timestamptz, PRIMARY KEY(session_id,object_key))",
+      "CREATE TABLE retrace_sessions (id text PRIMARY KEY, user_ref text NOT NULL, metadata text NOT NULL, sequence bigint NOT NULL DEFAULT 0, elapsed_ms bigint NOT NULL DEFAULT 0, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())",
+      "CREATE TABLE retrace_chunks (session_id text NOT NULL REFERENCES retrace_sessions(id), start_sequence bigint NOT NULL, end_sequence bigint NOT NULL, payload text, digest text NOT NULL, object_key text NOT NULL, PRIMARY KEY(session_id, start_sequence))",
+      "INSERT INTO retrace_sessions(id,user_ref,metadata,sequence) VALUES('old','u','{}',1)",
+      "INSERT INTO retrace_chunks VALUES('old',0,1,NULL,'d','old-key')",
+      "INSERT INTO retrace_tombstones(session_id) VALUES('old')",
+      "INSERT INTO retrace_deletion_objects(session_id,object_key) VALUES('old','old-key')",
+      "INSERT INTO retrace_tombstones(session_id,reconciled_at) VALUES('reported',now())",
+      "INSERT INTO retrace_deletion_objects VALUES('reported','reported-key',now())",
+      "INSERT INTO retrace_sessions(id,user_ref,metadata,sequence) VALUES('kept','u','{}',1)",
+      "INSERT INTO retrace_chunks VALUES('kept',0,1,NULL,'d','kept-key')",
+    ],
+    fn(sql) {
+      let assert Ok(_) = pog.query(sql) |> pog.execute(old)
+      Nil
+    },
+  )
+  let assert Ok(Nil) = server.migrate(old)
+  let removed = process.new_subject()
+  let erase = fn(id, answer) {
+    server.erase(
+      old,
+      server.Eraser(
+        fn(key) {
+          process.send(removed, key)
+          Ok(Nil)
         },
-      )
-      let assert Ok(Nil) = server.migrate(tx)
-      let removed = process.new_subject()
-      let erase = fn(id, answer) {
-        server.erase(
-          tx,
-          server.Eraser(
-            fn(key) {
-              process.send(removed, key)
-              Ok(Nil)
-            },
-            fn(_) { answer },
-          ),
-          id,
-        )
-      }
-      list.each([#("old", "old-key"), #("reported", "reported-key")], fn(row) {
-        let #(id, key) = row
-        assert erase(id, server.MayPublish) == Ok(server.AwaitingWriters(1))
-        assert process.receive(removed, 0) == Error(Nil)
-        assert erase(id, server.Quiescent("checked by the host"))
-          == Ok(server.Erased)
-        assert process.receive(removed, 0) == Ok(key)
-      })
-      // The live session's upload is open too. A second migrate adds nothing.
-      let assert Ok(Nil) = server.migrate(tx)
-      let assert [server.WriteAttempt(state: server.InFlight, ..)] =
-        attempts(tx, "kept")
-      assert server.erasure_status(tx, "reported") == Ok(Some(server.Erased))
-      Error(Nil)
-    })
+        fn(_) { answer },
+      ),
+      id,
+    )
+  }
+  // A deletion that version reported finished is open again.
+  assert server.erasure_status(old, "reported")
+    == Ok(Some(server.AwaitingWriters(1)))
+  list.each([#("old", "old-key"), #("reported", "reported-key")], fn(row) {
+    let #(id, key) = row
+    assert erase(id, server.MayPublish) == Ok(server.AwaitingWriters(1))
+    assert process.receive(removed, 0) == Error(Nil)
+    assert erase(id, server.Quiescent("checked by the host"))
+      == Ok(server.Erased)
+    assert process.receive(removed, 0) == Ok(key)
+  })
+  // The live session's upload is open too. A second migrate adds nothing.
+  let assert Ok(Nil) = server.migrate(old)
+  let assert [server.WriteAttempt(state: server.InFlight, ..)] =
+    attempts(old, "kept")
+  assert server.erasure_status(old, "reported") == Ok(Some(server.Erased))
+  let assert Ok(_) =
+    pog.query("DROP SCHEMA before_attempts CASCADE") |> pog.execute(db)
   Nil
 }
 
