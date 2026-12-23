@@ -292,6 +292,10 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   return `CorruptArchive`, as for other damage, and the collector answers `503` instead of `400`.
   `InvalidBatch` only describes what a caller sent. A host that handles it when reading should
   handle `CorruptArchive` instead.
+- **Stop every older worker before the first new fence.** A fence no longer lists the object keys;
+  each erasure pass does. A worker of 0.2.0 or earlier would find no key for such a session and
+  report `Erased` without deleting its objects. If that happened, a repeat by a new worker finds them
+  through their upload records and reports `Erasing` until they are gone. `migrate` is not needed.
 
 ## Core (`retrace`)
 

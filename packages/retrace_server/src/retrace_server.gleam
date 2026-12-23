@@ -214,7 +214,14 @@ fn transaction(
   db: pog.Connection,
   work: fn(pog.Connection) -> Result(value, Error),
 ) -> Result(value, Error) {
-  pog.transaction(db, work)
+  pog.transaction(db, fn(tx) {
+    // After waiting for the session lock, a transaction must see what the
+    // previous holder committed, whatever the database's default is.
+    use _ <- result.try(
+      pog.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED") |> run(tx),
+    )
+    work(tx)
+  })
   |> result.map_error(fn(error) {
     case error {
       pog.TransactionQueryError(error) -> Database(error)
@@ -598,35 +605,57 @@ fn require_live(db: pog.Connection, id: String) -> Result(Nil, Error) {
   }
 }
 
-/// Commit a permanent admission/read/archive fence and snapshot every known
-/// object key. The caller owns authorization and retention deadlines.
+/// Commit a permanent admission/read/archive fence. `erase` finds the objects
+/// afterwards. The caller owns authorization and retention deadlines.
 pub fn fence(db: pog.Connection, id: String) -> Result(Nil, Error) {
   transaction(db, fn(tx) { fence_in_transaction(tx, id) })
 }
 
-/// As fence, within a caller-owned transaction. Does not begin/commit it.
+/// As fence, within a caller-owned transaction. Does not begin/commit it. Any
+/// isolation level will do.
 ///
 /// Return every database error from your callback, or run a statement that may
 /// fail inside a savepoint. After an ignored error PostgreSQL rolls everything
-/// back, but Pog 4 still returns `Ok`, and no deletion has begun. After your
-/// commit, confirm the fence with `erasure_status`: `None` means there is none.
+/// back, but Pog 4 still returns `Ok`, and the fence does not exist. After your
+/// commit, confirm it by calling `erasure_status` on the pool, not on `tx`:
+/// `None` means the fence does not exist.
 pub fn fence_in_transaction(
   tx: pog.Connection,
   id: String,
 ) -> Result(Nil, Error) {
   use _ <- result.try(lock_session(tx, id))
-  use _ <- result.try(
-    pog.query(
-      "INSERT INTO retrace_tombstones(session_id) VALUES($1) ON CONFLICT DO NOTHING",
-    )
-    |> pog.parameter(pog.text(id))
-    |> run(tx),
-  )
   pog.query(
-    "INSERT INTO retrace_deletion_objects(session_id,object_key) SELECT session_id,object_key FROM retrace_chunks WHERE session_id=$1 UNION SELECT session_id,object_key FROM retrace_archive_objects WHERE session_id=$1 UNION SELECT session_id,object_key FROM retrace_write_attempts WHERE session_id=$1 ON CONFLICT DO NOTHING",
+    "INSERT INTO retrace_tombstones(session_id) VALUES($1) ON CONFLICT DO NOTHING",
   )
   |> pog.parameter(pog.text(id))
   |> run(tx)
+}
+
+/// Begin a pass over a fenced session: note the time and list every object key
+/// that is not listed yet. A session without a fence is left alone.
+///
+/// The keys are read here and not in the fence, whose transaction may belong to
+/// the host and may not see every row. Whoever sees the committed fence sees
+/// every key, because the session lock let earlier work commit first and the
+/// fence admits none after it. A finished session with a new key is unfinished.
+fn begin_pass(db: pog.Connection, id: String) -> Result(Nil, Error) {
+  pog.query(
+    "WITH known AS (
+      SELECT object_key FROM retrace_chunks WHERE session_id=$1
+      UNION SELECT object_key FROM retrace_archive_objects WHERE session_id=$1
+      UNION SELECT object_key FROM retrace_write_attempts WHERE session_id=$1
+      EXCEPT SELECT object_key FROM retrace_deletion_objects WHERE session_id=$1
+    ), found AS (
+      INSERT INTO retrace_deletion_objects(session_id,object_key)
+      SELECT t.session_id,k.object_key FROM retrace_tombstones t CROSS JOIN known k
+      WHERE t.session_id=$1 ORDER BY k.object_key ON CONFLICT DO NOTHING RETURNING object_key
+    )
+    UPDATE retrace_tombstones SET checked_at=clock_timestamp(),
+      reconciled_at=CASE WHEN EXISTS(SELECT 1 FROM found) THEN NULL ELSE reconciled_at END
+    WHERE session_id=$1",
+  )
+  |> pog.parameter(pog.text(id))
+  |> run(db)
 }
 
 fn count(db: pog.Connection, sql: String, id: String) -> Result(Int, Error) {
@@ -691,33 +720,27 @@ pub fn erasure_status(
 }
 
 /// Idempotently erase a fenced session and report its definitive state. Each
-/// pass first asks the host, through `eraser.quiesced`, about every attempt that
-/// might still publish. Keys owned by an attempt not yet proven quiescent are
-/// never deleted or counted as done, and the result is `AwaitingWriters`. Each
-/// pass tries at most 8 keys, chosen at random so that keys that keep failing
-/// cannot hold back the others, and starts no delete after 5 seconds. A pass
-/// with a failed key keeps what succeeded and returns the first error. Neither
-/// function of the `Eraser` runs inside a transaction. Recording rows are
-/// cleared and the tombstone is marked reconciled only once every attempt is
-/// completed or quiescent and every key deleted.
-/// Repeating a completed session deletes its retained keys again, which also
-/// covers a backup restore that brought objects back.
+/// pass first lists the session's object keys, and asks the host, through
+/// `eraser.quiesced`, about every attempt that might still publish. Keys owned
+/// by an attempt not yet proven quiescent are never deleted or counted as done,
+/// and the result is `AwaitingWriters`. Each pass tries at most 8 keys, chosen
+/// at random so that keys that keep failing cannot hold back the others, and
+/// starts no delete after 5 seconds. A pass with a failed key keeps what
+/// succeeded and returns the first error. Neither function of the `Eraser` runs
+/// inside a transaction. Recording rows are cleared and the tombstone is marked
+/// reconciled only once every attempt is completed or quiescent and every key
+/// deleted. Repeating a completed session deletes its retained keys again,
+/// which also covers a backup restore that brought objects back.
 pub fn erase(
   db: pog.Connection,
   eraser: Eraser,
   id: String,
 ) -> Result(Erasure, Error) {
+  use _ <- result.try(begin_pass(db, id))
   use state <- result.try(erasure_status(db, id))
   case state {
     None -> Error(Conflict)
     Some(before) -> {
-      use _ <- result.try(
-        pog.query(
-          "UPDATE retrace_tombstones SET checked_at=clock_timestamp() WHERE session_id=$1",
-        )
-        |> pog.parameter(pog.text(id))
-        |> run(db),
-      )
       use _ <- result.try(ask_host(db, eraser, id))
       let repeated = before == Erased
       use keys <- result.try(
@@ -830,21 +853,21 @@ fn mark_deleted(
   }
 }
 
-/// Advance the unfinished tombstone that waited longest since its fence or its
-/// last check, or one completed longer ago than `interval_seconds`, and report
-/// its erasure state. An unfinished one goes before the completed ones at most
-/// once a minute. `None` means no tombstone is due.
+/// Advance one tombstone that is unfinished, or completed longer ago than
+/// `interval_seconds`, and report its erasure state. When both kinds are due,
+/// each call picks one of them with equal chance, so neither can hold back the
+/// other. Within a kind, the one that waited longest since its fence or its last
+/// check goes first. `None` means no tombstone is due.
 pub fn erase_next(
   db: pog.Connection,
   eraser: Eraser,
   interval_seconds: Int,
 ) -> Result(Option(#(String, Erasure)), Error) {
   // The turn commits before the pass runs, so a pass that fails does not pick
-  // its session again at once. Unfinished sessions go before repeats, but each
-  // only once a minute, so one that cannot finish leaves the repeats a turn.
+  // its session again at once. The subselect draws once for the whole query.
   use rows <- result.try(
     pog.query(
-      "UPDATE retrace_tombstones SET checked_at=clock_timestamp() WHERE session_id=(SELECT session_id FROM retrace_tombstones WHERE reconciled_at IS NULL OR reconciled_at < now() - ($1 * interval '1 second') ORDER BY reconciled_at IS NOT NULL OR coalesce(checked_at > now() - interval '1 minute',false),greatest(checked_at,fenced_at) LIMIT 1) RETURNING session_id",
+      "UPDATE retrace_tombstones SET checked_at=clock_timestamp() WHERE session_id=(SELECT session_id FROM retrace_tombstones WHERE reconciled_at IS NULL OR reconciled_at < now() - ($1 * interval '1 second') ORDER BY (reconciled_at IS NULL)=(SELECT random()<0.5),greatest(checked_at,fenced_at) LIMIT 1) RETURNING session_id",
     )
     |> pog.parameter(pog.int(int.max(interval_seconds, 1)))
     |> select(decode.field(0, decode.string, decode.success), db),
@@ -1062,10 +1085,10 @@ fn digest(input: String) -> String
 @external(erlang, "retrace_server_ffi", "same_digest")
 fn same_digest(given: String, expected: String) -> Bool
 
-/// URL-safe base64 of this many cryptographically strong random bytes.
 @external(erlang, "retrace_server_ffi", "monotonic_ms")
 fn monotonic_ms() -> Int
 
+/// URL-safe base64 of this many cryptographically strong random bytes.
 @external(erlang, "retrace_server_ffi", "random_token")
 fn random_token(bytes: Int) -> String
 

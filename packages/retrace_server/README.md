@@ -86,11 +86,16 @@ clock alone supplies either. Retrace ships no S3 policy: its five-second
 timeout abandons the wait, not the request. `directory.quiesced` proves a `Failed` local put, whose write
 finishes inside the calling process, and leaves an `InFlight` one unproven.
 
-`erase_next` takes the unfinished session that waited longest, and repeats finished ones when no other is due. An
-unfinished session goes first at most once a minute, so one that cannot finish leaves the others a turn. When its pass fails, for example because one object cannot
+`erase_next` serves two kinds: sessions that are not finished, and finished ones that are due for a repeat. When both
+are due, each call picks a kind with equal chance, so neither holds back the other, however often you call. Within a
+kind, the session that waited longest goes first. When its pass fails, for example because one object cannot
 be deleted, the other objects of the pass stay deleted, the call returns the error and the next call takes another
 session, so keep calling after an error. A pass starts no new deletion after 5 seconds, so with the S3 adapter's
 timeout it takes about 10 seconds at most, plus the time your `quiesced` function needs.
+
+The fence only marks the session, so it works at any isolation level of your transaction. Each erasure pass lists the
+object keys itself. If a repeat finds an object that the finished erasure had missed, the session is `Erasing` again
+until that object is gone.
 
 Repeating a finished erasure deletes its objects again. A pass that fails leaves it `Erased`. A pass that succeeds
 but does not reach every object, because there are more than eight or they are slow, reports `Erasing` until later
@@ -104,7 +109,8 @@ honest and safe.
 
 `migrate` creates the schema. It has no upgrade path from earlier drafts, and it refuses a database that holds
 tombstones from before write attempts with `UnsupportedSchema`, changing nothing. Start from an empty database,
-and run every worker on this version before enabling retention, because an older worker records no attempts.
+and run every worker on this version before enabling retention, because an older worker records no attempts. Stop every worker of 0.2 or earlier before a newer one makes its first
+fence: the older worker expects the fence to list the object keys, and would report `Erased` without deleting them.
 
 A restricted runtime role needs, on `retrace_tombstones`, `retrace_deletion_objects`, `retrace_sessions`,
 `retrace_chunks`, `retrace_archive_objects`, `retrace_archive_deferrals` and `retrace_write_attempts`:

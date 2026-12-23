@@ -98,9 +98,13 @@ pub fn run(db: pog.Connection) -> Nil {
   new_fences_do_not_starve_a_failed_session(db)
   every_kind_of_session_gets_its_turn(db)
   outage_leaves_finished_erasures_finished(db)
+  fence_from_an_older_view_loses_no_object(db)
+  key_missing_from_a_finished_erasure_is_found(db)
+  accept_from_an_older_view_is_erased(db)
+  database_default_isolation_admits_no_late_upload(db)
   restricted_runtime_role(db)
   io.println(
-    "PASS uncertain PUT keeps erasure incomplete until the host proves quiescence, dead and paused workers, multiple attempts and keys, failed deletion that delays only its own object, slow failures that lose nothing, a bounded pass, two workers on one session, a failed session that keeps its turn, finished erasures that an outage leaves finished, idempotence, caller rollback, a worker paused after admission, host policy over time since failure, floored elapsed time, refusal of a legacy schema and a restricted runtime role",
+    "PASS uncertain PUT keeps erasure incomplete until the host proves quiescence, dead and paused workers, multiple attempts and keys, failed deletion that delays only its own object, slow failures that lose nothing, a bounded pass, two workers on one session, a failed session that keeps its turn, finished erasures that an outage leaves finished, host transactions with an older view, a missing key found again, idempotence, caller rollback, a worker paused after admission, host policy over time since failure, floored elapsed time, refusal of a legacy schema and a restricted runtime role",
   )
 }
 
@@ -608,7 +612,7 @@ fn failed_objects_delay_only_themselves(db: pog.Connection) -> Nil {
   let id = fenced_with(db, "undeletable-objects", 20)
   let assert Ok(keys) =
     pog.query(
-      "SELECT object_key FROM retrace_deletion_objects WHERE session_id=$1 ORDER BY object_key",
+      "SELECT object_key FROM retrace_chunks WHERE session_id=$1 ORDER BY object_key",
     )
     |> pog.parameter(pog.text(id))
     |> pog.returning(decode.field(0, decode.string, decode.success))
@@ -771,34 +775,37 @@ fn time_passes(db: pog.Connection, seconds: Int) -> Nil {
   Nil
 }
 
-// A new request goes ahead of the finished sessions that are due for a repeat,
-// and a session that cannot finish does not keep the repeats from their turn.
+// Sessions that cannot finish and finished ones that are due for a repeat both
+// get turns, however often the host calls.
 fn every_kind_of_session_gets_its_turn(db: pog.Connection) -> Nil {
   let eraser = unproven(provider())
-  let finished =
-    list.map([1, 2, 3], fn(_) {
-      let id = fenced_with(db, "due-for-repeat", 1)
-      opened.erase(db, eraser, id)
-      id
-    })
-  let #(wire.Grant(session:, ..), _) = admitted(db, "cannot-finish")
-  let assert Error(_) =
-    server.archive_segment_next(db, uncertain(provider()), 0)
-  let assert Ok(_) = server.fence(db, session.id)
-  time_passes(db, 7200)
-  let new = fenced_with(db, "new-request", 1)
-  let turns =
-    list.map(list.repeat(Nil, 100), fn(_) {
-      let assert Ok(Some(#(id, _))) = server.erase_next(db, eraser, 3600)
-      time_passes(db, 1)
-      id
-    })
-  let before_new = list.take_while(turns, fn(id) { id != new })
-  assert list.contains(turns, new)
-  assert !list.any(finished, list.contains(before_new, _))
-  assert list.contains(before_new, session.id)
-  assert list.all(finished, list.contains(turns, _))
-  opened.erase(db, proven(provider()), session.id)
+  list.each([0, 10, 60, 300], fn(seconds_between_calls) {
+    let finished =
+      list.map([1, 2, 3], fn(_) {
+        let id = fenced_with(db, "due-for-repeat", 1)
+        opened.erase(db, eraser, id)
+        id
+      })
+    let stuck =
+      list.map([1, 2, 3, 4, 5, 6], fn(_) {
+        let #(wire.Grant(session:, ..), _) = admitted(db, "cannot-finish")
+        let assert Error(_) =
+          server.archive_segment_next(db, uncertain(provider()), 0)
+        let assert Ok(_) = server.fence(db, session.id)
+        session.id
+      })
+    time_passes(db, 7200)
+    // Earlier checks leave finished sessions behind, and each takes a turn.
+    let turns =
+      list.map(list.repeat(Nil, 500), fn(_) {
+        let assert Ok(Some(#(id, _))) = server.erase_next(db, eraser, 3600)
+        time_passes(db, seconds_between_calls)
+        id
+      })
+    assert list.all(finished, list.contains(turns, _))
+    assert list.all(stuck, list.contains(turns, _))
+    list.each(stuck, opened.erase(db, proven(provider()), _))
+  })
 }
 
 // The repeat deletes of a finished session fail during an outage. That must not
@@ -830,6 +837,152 @@ fn outage_leaves_finished_erasures_finished(db: pog.Connection) -> Nil {
   opened.erase(db, repeating, id)
   assert list.length(list.unique(received(again, []))) == 10
   assert server.erase(db, repeating, "never-fenced") == Error(server.Conflict)
+}
+
+/// Run a host transaction whose view of the database is older than `meanwhile`.
+fn with_older_view(
+  db: pog.Connection,
+  isolation: String,
+  meanwhile: fn() -> Nil,
+  work: fn(pog.Connection) -> a,
+) -> a {
+  let assert Ok(value) =
+    pog.transaction(db, fn(tx) {
+      let assert Ok(_) =
+        pog.query("SET TRANSACTION ISOLATION LEVEL " <> isolation)
+        |> pog.execute(tx)
+      let assert Ok(_) =
+        pog.query("SELECT count(*) FROM retrace_sessions") |> pog.execute(tx)
+      meanwhile()
+      Ok(work(tx))
+    })
+  value
+}
+
+// The host's transaction does not see a batch that was archived after its first
+// statement. Its fence must still lead to the deletion of that object.
+fn fence_from_an_older_view_loses_no_object(db: pog.Connection) -> Nil {
+  list.each(["READ COMMITTED", "REPEATABLE READ", "SERIALIZABLE"], fn(level) {
+    let provider = provider()
+    let #(wire.Grant(session:, ..), _) = admitted(db, "older-view")
+    let assert Ok(_) =
+      with_older_view(
+        db,
+        level,
+        fn() {
+          let assert Ok(True) =
+            server.archive_segment_next(db, accepting(provider), 0)
+          Nil
+        },
+        server.fence_in_transaction(_, session.id),
+      )
+    assert list.length(objects(provider)) == 1
+    opened.erase(db, unproven(provider), session.id)
+    assert objects(provider) == []
+  })
+}
+
+// An earlier version could finish an erasure without listing every key. The
+// next repeat finds the key through its upload, and says that it is not done.
+fn key_missing_from_a_finished_erasure_is_found(db: pog.Connection) -> Nil {
+  let provider = provider()
+  let #(wire.Grant(session:, ..), _) = admitted(db, "missing-key")
+  let assert Ok(True) = server.archive_segment_next(db, accepting(provider), 0)
+  let assert [key] = objects(provider)
+  let assert Ok(_) = server.fence(db, session.id)
+  opened.erase(db, unproven(provider), session.id)
+  publish(provider, key, <<>>)
+  let assert Ok(_) =
+    pog.query("DELETE FROM retrace_deletion_objects WHERE object_key=$1")
+    |> pog.parameter(pog.text(key))
+    |> pog.execute(db)
+  let down =
+    server.Eraser(fn(_) { Error(server.Unavailable) }, fn(_) {
+      server.MayPublish
+    })
+  let assert Error(_) = server.erase(db, down, session.id)
+  assert server.erasure_status(db, session.id) == Ok(Some(server.Erasing))
+  opened.erase(db, unproven(provider), session.id)
+  assert objects(provider) == []
+}
+
+// A host transaction with an older view does not see the fence, so its batch is
+// accepted as if it came before. The erasure waits for it and removes it too.
+fn accept_from_an_older_view_is_erased(db: pog.Connection) -> Nil {
+  let eraser = unproven(provider())
+  let #(grant, recorder) = admitted(db, "older-accept")
+  let id = grant.session.id
+  let checkpoint = retrace.checkpoint(recorder, "0")
+  let assert Ok(#(_, entry)) =
+    retrace.record(recorder, wire.Event("Add", "late"), 5)
+  let upload =
+    wire.Upload(grant.token, wire.Batch(grant.session, checkpoint, [entry]))
+  let finished = process.new_subject()
+  with_older_view(
+    db,
+    "REPEATABLE READ",
+    fn() {
+      let assert Ok(_) = server.fence(db, id)
+      Nil
+    },
+    fn(tx) {
+      let assert Ok(_) = server.accept_in_transaction(tx, upload)
+      process.spawn(fn() {
+        process.send(finished, server.erase(db, eraser, id))
+      })
+      wait_for_lock_waiter(db, 300)
+    },
+  )
+  assert process.receive(finished, 3000) == Ok(Ok(server.Erased))
+  let assert Ok(chunks) =
+    pog.query("SELECT 1 FROM retrace_chunks WHERE session_id=$1")
+    |> pog.parameter(pog.text(id))
+    |> pog.execute(db)
+  assert chunks.count == 0
+}
+
+fn archive_everything(db: pog.Connection) -> Nil {
+  case server.archive_next(db, accepting(provider())) {
+    Ok(True) -> archive_everything(db)
+    result -> {
+      let assert Ok(False) = result
+      Nil
+    }
+  }
+}
+
+// A database can make REPEATABLE READ its default. A worker that waited for the
+// fence must still see it, and must not upload after the keys were listed.
+fn database_default_isolation_admits_no_late_upload(db: pog.Connection) -> Nil {
+  let assert Ok(url) = envoy.get("DATABASE_URL")
+  let assert Ok(config) = pog.url_config(process.new_name("repeatable"), url)
+  let assert Ok(started) =
+    config
+    |> pog.connection_parameter(
+      "default_transaction_isolation",
+      "repeatable read",
+    )
+    |> pog.start
+  // `archive_next` takes any session, so batches of earlier checks go first.
+  archive_everything(db)
+  let provider = provider()
+  let #(wire.Grant(session:, ..), _) = admitted(db, "default-isolation")
+  let finished = process.new_subject()
+  let assert Ok(_) =
+    pog.transaction(db, fn(tx) {
+      let assert Ok(_) = server.fence_in_transaction(tx, session.id)
+      process.spawn(fn() {
+        process.send(
+          finished,
+          server.archive_next(started.data, accepting(provider)),
+        )
+      })
+      wait_for_lock_waiter(db, 300)
+      Ok(Nil)
+    })
+  let assert Ok(_) = process.receive(finished, 3000)
+  assert puts(provider) == 0
+  opened.erase(db, unproven(provider), session.id)
 }
 
 // The documented runtime privileges are enough, and the attempt sequence is
