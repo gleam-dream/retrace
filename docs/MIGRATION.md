@@ -146,9 +146,9 @@ These behaviors change without any code change on your side.
   the saved batches that are not yet acknowledged through the transport's `keepalive` send,
   oldest first. Together they must fit in 64,000 bytes, and nothing after the first batch
   that does not fit is sent until the queue has drained. The collector admits a repeated batch
-  idempotently, and every batch stays queued until its acknowledgement. Hosts that call
-  `client.stop` on `pagehide`, as the examples do, abort only the regular upload, not the
-  hand-over. The packaged HTTP transport provides the `keepalive` send; a transport built with
+  idempotently, and every batch stays queued until its acknowledgement. Do not call
+  `client.stop` on `pagehide`: the browser may restore the page, and a stopped client no longer
+  uploads. A host that does so aborts only the regular upload, not the hand-over. The packaged HTTP transport provides the `keepalive` send; a transport built with
   `adapter.transport` does not, so the client hands it nothing and its batches stay queued
   for the normal upload loop.
 - **A cross-origin collector** must answer the preflight of the keepalive request as it does
