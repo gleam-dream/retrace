@@ -1,10 +1,6 @@
 # Collector host
 
-> **Version 0.2.0 is a breaking release.** See the [migration guide](https://github.com/gleam-dream/retrace/blob/main/docs/MIGRATION.md).
->
-> - `POST /sessions` opens a session and answers with its write token.
-> - `POST /batches` takes an upload, the batch plus `token`, and answers an unproven upload `404`.
-> - A 0.1.x frontend cannot upload to it, and a 0.2.0 frontend cannot use a 0.1.x collector.
+Upgrading? See the [migration guide](https://github.com/gleam-dream/retrace/blob/main/docs/MIGRATION.md).
 
 An unpublished development host for the collector protocol, backed by PostgreSQL
 and an S3-compatible store. It binds to loopback and has no tenant isolation.
