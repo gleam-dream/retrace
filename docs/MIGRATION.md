@@ -331,6 +331,13 @@ back after those already waiting. Every try of a refused upload adds a row to
 - With one million stored batches, picking a session took 85 ms instead of 73 ms for `archive_next`
   and 113 ms instead of 63 ms for `archive_segment_next` in one measurement.
 
+### Databases from before 0.1.0
+
+`migrate` no longer looks for a draft database from before `retrace_server` 0.1.0, and the
+`UnsupportedSchema` error is removed. Delete it from your `case` expressions. Databases from 0.1.0
+and later are not affected. Do not run this version on an older draft: `migrate` returns `Ok`, but
+erasure fails with a `Database` error.
+
 ## Core (`retrace`)
 
 `retrace` 0.2.0 only adds to `retrace/wire`: `Metadata`, `Grant`, `Upload`,

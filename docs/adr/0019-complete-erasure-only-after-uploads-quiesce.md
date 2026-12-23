@@ -33,7 +33,7 @@ Moving the PUT out of the lock stops a fence from waiting on a remote call and s
 
 Erasure may remain incomplete indefinitely when the host cannot prove quiescence. That is the intended state. `directory.quiesced` proves a failed local put, since its write finishes inside the calling process, and leaves an in-flight put unproven. The S3 adapter supplies no function: its five-second timeout abandons the wait, not the request, so a host must supply a qualified policy of its own.
 
-Every worker runs this version before retention is enabled, because an older worker records no attempts. The schema has no upgrade path from earlier drafts; a deployment starts from an empty database. `migrate` refuses a database holding tombstones from before write attempts with `UnsupportedSchema` and changes nothing. A restricted runtime role needs select, insert, update and delete on every Retrace table and usage on the attempt sequence. A host that polls `reconciled_at` directly still fails closed, because it is set only on `Erased`.
+Every worker runs this version before retention is enabled, because an older worker records no attempts. The schema has no upgrade path from drafts before 0.1.0, and `migrate` does not detect one; a deployment starts from an empty database or from 0.1.0 or later. A restricted runtime role needs select, insert, update and delete on every Retrace table and usage on the attempt sequence. A host that polls `reconciled_at` directly still fails closed, because it is set only on `Erased`.
 
 A fence still takes the session lock, but it no longer waits for a PUT in flight. An in-flight PUT that finishes after the fence records its outcome, changes no pointers and returns `Deleted`.
 

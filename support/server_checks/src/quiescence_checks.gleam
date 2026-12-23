@@ -90,10 +90,9 @@ pub fn run(db: pog.Connection) -> Nil {
   paused_after_admission(db)
   directory_quiescence_follows_returned_failures()
   elapsed_time_is_floored(db)
-  legacy_schema_is_refused(db)
   restricted_runtime_role(db)
   io.println(
-    "PASS uncertain PUT keeps erasure incomplete until the host proves quiescence, dead and paused workers, multiple attempts and keys, failed deletion that delays only its own session, idempotence, caller rollback, a worker paused after admission, host policy over time since failure, floored elapsed time, refusal of a legacy schema and a restricted runtime role",
+    "PASS uncertain PUT keeps erasure incomplete until the host proves quiescence, dead and paused workers, multiple attempts and keys, failed deletion that delays only its own session, idempotence, caller rollback, a worker paused after admission, host policy over time since failure, floored elapsed time and a restricted runtime role",
   )
 }
 
@@ -536,36 +535,6 @@ fn elapsed_time_is_floored(db: pog.Connection) -> Nil {
   // Leave no pending plan for the global archive worker of later checks.
   let assert Ok(_) = server.fence(db, session.id)
   opened.erase(db, proven(provider), session.id)
-  Nil
-}
-
-// A schema from before write attempts cannot be adopted in place: migrate must
-// refuse it before changing anything.
-fn legacy_schema_is_refused(db: pog.Connection) -> Nil {
-  let exists = fn(tx, name) {
-    let assert Ok(returned) =
-      pog.query("SELECT to_regclass($1) IS NOT NULL")
-      |> pog.parameter(pog.text(name))
-      |> pog.returning(decode.field(0, decode.bool, decode.success))
-      |> pog.execute(tx)
-    returned.rows == [True]
-  }
-  let assert Error(pog.TransactionRolledBack(Nil)) =
-    pog.transaction(db, fn(tx) {
-      let exec = fn(sql) {
-        let assert Ok(_) = pog.query(sql) |> pog.execute(tx)
-        Nil
-      }
-      exec("CREATE SCHEMA legacy_check")
-      exec("SET LOCAL search_path TO legacy_check")
-      exec(
-        "CREATE TABLE retrace_tombstones (session_id text PRIMARY KEY, fenced_at timestamptz NOT NULL DEFAULT now(), reconciled_at timestamptz)",
-      )
-      let assert Error(server.UnsupportedSchema(_)) = server.migrate(tx)
-      assert !exists(tx, "retrace_write_attempts")
-      assert !exists(tx, "retrace_sessions")
-      Error(Nil)
-    })
   Nil
 }
 
