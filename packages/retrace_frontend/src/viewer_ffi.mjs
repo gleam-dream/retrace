@@ -1,13 +1,7 @@
 import { Result$Ok, Result$Error, toList } from "./gleam.mjs";
 import { Some, None } from "../gleam_stdlib/gleam/option.mjs";
 import { Session } from "../retrace/retrace/wire.mjs";
-import {
-  Source,
-  Summary,
-  Page,
-  Artifact,
-  EventLabel,
-} from "./retrace_frontend/viewer.mjs";
+import { Source, Summary, Page, Artifact } from "./retrace_frontend/viewer.mjs";
 import { css } from "./style.mjs";
 import { runTask } from "./task.mjs";
 import { createViewer } from "./viewer.mjs";
@@ -123,10 +117,6 @@ export function mount(config, selector) {
     try {
       dispose = createViewer(root, {
         maxEntries: config.max_entries,
-        labelEvent: (e) =>
-          config.label_event(
-            new EventLabel(e.sequence, e.elapsed, e.kind, e.label || e.kind),
-          ),
         listSessions: async (user, { signal }) =>
           (await request(config.source.list_sessions(user), signal)).toArray(),
         readRange: async (id, { after, limit, signal }) => {

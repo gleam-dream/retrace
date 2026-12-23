@@ -121,7 +121,7 @@ let metadata =
 let assert Ok(#(recording, connect)) =
   capture.start(
     metadata,
-    client.Config("http://127.0.0.1:4417", "basic-outbox", 100, 1_048_576),
+    client.Config("basic-outbox", 100, 1_048_576),
     client.browser_storage(),
     client.http_transport("http://127.0.0.1:4417"),
     // Upload the transitions of each second together, as one batch.
