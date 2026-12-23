@@ -87,8 +87,11 @@ pub fn run(db: pog.Connection, store: server.ObjectStore, root: String) -> Nil {
   preparation_race(db, store, root)
   inline_integrity(db, store)
   oversized(db, store, root)
+  archival_takes_turns(db, store, root)
+  batch_archival_takes_turns(db, store, root)
+  reclaim_takes_turns(db, store, root)
   io.println(
-    "PASS session objects at 999/1000/1001 events, late replacement/reclaim, read pointer refresh, whole crossing batches, durable publication retry/readback, concurrent workers/fence, legacy compaction and oversized Neon fallback",
+    "PASS session objects at 999/1000/1001 events, late replacement/reclaim, read pointer refresh, whole crossing batches, durable publication retry/readback, concurrent workers/fence, legacy compaction, oversized Neon fallback and failures that delay only their own session or key",
   )
 }
 
@@ -406,4 +409,125 @@ fn inline_integrity(db: pog.Connection, store: server.ObjectStore) -> Nil {
     |> pog.execute(db)
   let assert Ok(True) = server.archive_segment_next(db, store, 0)
   Nil
+}
+
+// A session whose upload is refused, or whose stored batch is damaged, must not
+// keep other sessions from being archived.
+fn archival_takes_turns(
+  db: pog.Connection,
+  store: server.ObjectStore,
+  root: String,
+) -> Nil {
+  let refused = one_batch(db, "refused")
+  let damaged = one_batch(db, "damaged")
+  let healthy = [one_batch(db, "healthy"), one_batch(db, "healthy")]
+  let assert Ok(_) =
+    pog.query("UPDATE retrace_chunks SET payload='{}' WHERE session_id=$1")
+    |> pog.parameter(pog.text(damaged))
+    |> pog.execute(db)
+  let refusing = refusing(store, refused)
+  let results =
+    list.map(list.repeat(Nil, 8), fn(_) {
+      server.archive_segment_next(db, refusing, 0)
+    })
+  assert list.contains(results, Error(server.Storage(server.Unavailable)))
+  assert list.contains(results, Error(server.CorruptArchive))
+  assert pending(db, "healthy") == 0
+  // The refused session keeps its plan and finishes once uploads work again.
+  assert pending(db, "refused") == 1
+  list.each(list.repeat(Nil, 2), fn(_) {
+    server.archive_segment_next(db, store, 0)
+  })
+  assert pending(db, "refused") == 0
+  erase_all(db, root, [refused, damaged, ..healthy])
+}
+
+fn batch_archival_takes_turns(
+  db: pog.Connection,
+  store: server.ObjectStore,
+  root: String,
+) -> Nil {
+  let ids =
+    list.map(list.repeat(Nil, 3), fn(_) { one_batch(db, "single") })
+    |> list.sort(string.compare)
+  let assert [refused, ..] = ids
+  let refusing = refusing(store, refused)
+  let results =
+    list.map(list.repeat(Nil, 6), fn(_) { server.archive_next(db, refusing) })
+  assert list.contains(results, Error(server.Storage(server.Unavailable)))
+  assert pending(db, "single") == 1
+  erase_all(db, root, ids)
+}
+
+fn reclaim_takes_turns(
+  db: pog.Connection,
+  store: server.ObjectStore,
+  root: String,
+) -> Nil {
+  let grant = opened.grant(db, "reclaim-turns")
+  let id = grant.session.id
+  let assert Ok(#(recorder, _)) = retrace.start(wire.origin(grant.session), "0")
+  let _ = opened.append(db, grant, recorder, 10, 1, "1")
+  list.each(list.repeat(Nil, 10), fn(_) {
+    let assert Ok(True) = server.archive_next(db, store)
+  })
+  let assert Ok(True) = server.archive_segment_next(db, store, 0)
+  let undeletable = opened.key(grant.session, "0")
+  let assert Ok(_) =
+    pog.query(
+      "UPDATE retrace_archive_objects SET created_at=now()-interval '1 day' WHERE object_key=$1",
+    )
+    |> pog.parameter(pog.text(undeletable))
+    |> pog.execute(db)
+  let remove = fn(key) {
+    case key == undeletable {
+      True -> Error(server.Unavailable)
+      False -> directory.remove(root, key)
+    }
+  }
+  let results =
+    list.map(list.repeat(Nil, 4), fn(_) {
+      server.reclaim_next(db, remove, 86_400)
+    })
+  assert list.contains(results, Error(server.Storage(server.Unavailable)))
+  // Only the current segment and the undeletable key are left.
+  assert list.length(keys(root, id)) == 2
+  reclaim(db, root)
+  assert list.length(keys(root, id)) == 1
+  erase_all(db, root, [id])
+}
+
+fn one_batch(db: pog.Connection, label: String) -> String {
+  let grant = opened.grant(db, label)
+  let assert Ok(#(recorder, _)) = retrace.start(wire.origin(grant.session), "0")
+  let _ = opened.append(db, grant, recorder, 1, 1, "1")
+  grant.session.id
+}
+
+fn refusing(store: server.ObjectStore, id: String) -> server.ObjectStore {
+  server.ObjectStore(
+    fn(key, bytes) {
+      case string.contains(key, id) {
+        True -> Error(server.Unavailable)
+        False -> store.put(key, bytes)
+      }
+    },
+    store.get,
+  )
+}
+
+fn pending(db: pog.Connection, label: String) -> Int {
+  let assert Ok(summaries) = server.sessions(db, label)
+  list.fold(summaries, 0, fn(total, summary) { total + summary.pending })
+}
+
+fn erase_all(db: pog.Connection, root: String, ids: List(String)) -> Nil {
+  let proving =
+    server.Eraser(directory.remove(root, _), fn(_) {
+      server.Quiescent("the refusing store never sent the upload")
+    })
+  list.each(ids, fn(id) {
+    let assert Ok(_) = server.fence(db, id)
+    opened.erase(db, proving, id)
+  })
 }
