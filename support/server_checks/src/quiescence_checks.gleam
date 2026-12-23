@@ -89,9 +89,10 @@ pub fn run(db: pog.Connection) -> Nil {
   paused_after_admission(db)
   directory_quiescence_follows_returned_failures()
   elapsed_time_is_floored(db)
+  deletion_from_before_attempts_finishes(db)
   restricted_runtime_role(db)
   io.println(
-    "PASS uncertain PUT keeps erasure incomplete until the host proves quiescence, dead and paused workers, multiple attempts and keys, failed deletion that delays only its own session, idempotence, caller rollback, a worker paused after admission, host policy over time since failure, floored elapsed time and a restricted runtime role",
+    "PASS uncertain PUT keeps erasure incomplete until the host proves quiescence, dead and paused workers, multiple attempts and keys, failed deletion that delays only its own session, idempotence, caller rollback, a worker paused after admission, host policy over time since failure, floored elapsed time, a deletion begun before write attempts existed and a restricted runtime role",
   )
 }
 
@@ -524,6 +525,47 @@ fn elapsed_time_is_floored(db: pog.Connection) -> Nil {
   // Leave no pending plan for the global archive worker of later checks.
   let assert Ok(_) = server.fence(db, session.id)
   opened.erase(db, proven(provider), session.id)
+  Nil
+}
+
+// A version from before 0.1.0 created these tables. A deletion it left half
+// done must finish after migrate, not stay hidden with its object still stored.
+fn deletion_from_before_attempts_finishes(db: pog.Connection) -> Nil {
+  let assert Error(pog.TransactionRolledBack(Nil)) =
+    pog.transaction(db, fn(tx) {
+      list.each(
+        [
+          "CREATE SCHEMA before_attempts",
+          "SET LOCAL search_path TO before_attempts",
+          "CREATE TABLE retrace_tombstones (session_id text PRIMARY KEY, fenced_at timestamptz NOT NULL DEFAULT now(), reconciled_at timestamptz)",
+          "CREATE TABLE retrace_deletion_objects (session_id text NOT NULL REFERENCES retrace_tombstones(session_id), object_key text NOT NULL, deleted_at timestamptz, PRIMARY KEY(session_id,object_key))",
+          "CREATE TABLE retrace_sessions (id text PRIMARY KEY, user_ref text NOT NULL, metadata text NOT NULL, sequence bigint NOT NULL DEFAULT 0, elapsed_ms bigint NOT NULL DEFAULT 0, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())",
+          "CREATE TABLE retrace_chunks (session_id text NOT NULL REFERENCES retrace_sessions(id), start_sequence bigint NOT NULL, end_sequence bigint NOT NULL, payload text, digest text NOT NULL, object_key text NOT NULL, PRIMARY KEY(session_id, start_sequence))",
+          "INSERT INTO retrace_sessions(id,user_ref,metadata,sequence) VALUES('old','u','{}',1)",
+          "INSERT INTO retrace_chunks VALUES('old',0,1,NULL,'d','old-key')",
+          "INSERT INTO retrace_tombstones(session_id) VALUES('old')",
+          "INSERT INTO retrace_deletion_objects(session_id,object_key) VALUES('old','old-key')",
+        ],
+        fn(sql) {
+          let assert Ok(_) = pog.query(sql) |> pog.execute(tx)
+          Nil
+        },
+      )
+      let assert Ok(Nil) = server.migrate(tx)
+      let removed = process.new_subject()
+      let eraser =
+        server.Eraser(
+          fn(key) {
+            process.send(removed, key)
+            Ok(Nil)
+          },
+          fn(_) { server.MayPublish },
+        )
+      assert server.erase_next(tx, eraser, 3600)
+        == Ok(Some(#("old", server.Erased)))
+      assert process.receive(removed, 0) == Ok("old-key")
+      Error(Nil)
+    })
   Nil
 }
 
