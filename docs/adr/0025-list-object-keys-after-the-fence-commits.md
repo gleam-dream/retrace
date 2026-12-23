@@ -25,3 +25,5 @@ A host transaction with an older view can still accept a batch after the fence c
 Each pass reads the session's keys. With 100,000 stored batches that took 0.07 seconds per pass, after 0.8 seconds for the first.
 
 A worker of an earlier version expects the fence to list the keys. It would report `Erased` without deleting anything, so all of them must stop before the first new fence. A later repeat by a new worker finds such objects through their upload records.
+
+Superseded in part by [ADR 0026](0026-delete-one-object-per-turn-and-compute-the-end.md): the keys are listed once, by the step that removes the last recording rows.

@@ -12,12 +12,12 @@
     #invariant(title: "Admission is ordered per session", enforcement: "mechanism")[A batch is admitted only when its checkpoint matches the session's #term("term-admission-cursor") and its fixed session metadata agrees with the stored metadata.]
     #invariant(title: "Original batch identity survives archival", enforcement: "mechanism")[A #term("term-batch-receipt") retains the original range and digest after the database payload is removed, so an exact retry returns the original acknowledgement.]
     #invariant(title: "A fenced session never becomes readable again", enforcement: "mechanism")[Admission, archival, search and reads refuse a fenced session, including a late object write that finishes after its worker died.]
-    #invariant(title: "Erasure never completes while an admitted upload might publish", enforcement: "mechanism")[An #term("term-write-attempt") is committed under the session lock before its PUT is dispatched. Erasure reports completion, clears recording rows and marks the tombstone reconciled only when every attempt is completed or proven quiescent and every inventoried key is deleted. A timeout, expired lease, dead worker, absent object, successful DELETE or local cancellation never proves quiescence.]
+    #invariant(title: "Erasure never completes while an admitted upload might publish", enforcement: "mechanism")[An #term("term-write-attempt") is committed under the session lock before its PUT is dispatched. An object counts as deleted only after every upload to its key is completed, refused or proven quiescent, and a session is erased only when all its objects are. A timeout, expired lease, dead worker, absent object, successful DELETE or local cancellation never proves quiescence.]
     #principle(title: "The host owns operations and policy", lens: "composition")[The host owns the database pool, object-store configuration, worker lifetimes, retention deadlines, authorization and backup restoration. The package starts no hidden worker.]
   ])
   #pending-ledger(
     pending-entry(title: "Publication, fence and recovery statements carried over from retired guides", kind: "verify", since: "2026-10-17")[
-      The rules for the publication lock, plan recovery and late-object reconciliation come from retired guides. This review confirmed the numeric limits (1000 entries, 32 MiB, sixteen concurrent reads, eight keys per pass) and the generation states. Server checks now exercise attempt admission, fencing and resolution against a controlled provider (ADR 0019); segment checks show a fresh worker with a fresh adapter resuming a persisted plan after a failed upload and a failed verification. A worker killed during its PUT is exercised only for erasure, not for resuming its plan, and the behavior of a real provider remains unverified.
+      The rules for the publication lock, plan recovery and late-object reconciliation come from retired guides. This review confirmed the numeric limits (1000 entries, 32 MiB, sixteen concurrent reads) and the generation states. Server checks now exercise attempt admission, fencing and resolution against a controlled provider (ADR 0019); segment checks show a fresh worker with a fresh adapter resuming a persisted plan after a failed upload and a failed verification. A worker killed during its PUT is exercised only for erasure, not for resuming its plan, and the behavior of a real provider remains unverified.
     ],
   )
   #section(title: "Admission", lead: "The server serializes admission per session and distinguishes duplicates from conflicts.", body: [
@@ -74,16 +74,16 @@
       #when[object upload, verification or the publishing worker fails]
       #then[the old sources remain authoritative until verified publication commits]
       #then[a replacement worker can resume the plan]
-      #then[a deletion fence inventories every possible generation]
+      #then[deletion after a fence covers every generation that was ever uploaded]
     ]
     #points(
       [A #term("term-batch-receipt") retains its original range and digest after archival. The per-batch archive operation stores one batch per object. The session operation groups whole original batches greedily into #term("term-archive-segment")s of at most 1000 entries after host-configured inactivity, ordinarily 60 seconds.],
       [A session at or below 1000 entries has one current object when archivable. Only entry count creates another segment, and checkpoints and retry receipts are never rechunked. A late batch replaces its preceding segment when the whole batch fits.],
-      [An #term("term-archive-generation") moves from planned to current to retired and never becomes current again. An #term("term-archive-plan") commits its key, digest and complete payload before any remote PUT. Publication verifies a GET against the exact planned bytes before clearing database payloads and changing pointers.],
+      [An #term("term-archive-generation") is planned and then current until a later one replaces it. Its key has a random part and is never planned again. An #term("term-archive-plan") commits its key, digest and complete payload before any remote PUT. Publication verifies a GET against the exact planned bytes before clearing database payloads and changing pointers.],
       [A decoded segment is limited to 32 MiB, and decompression stops at that limit. A larger group keeps its existing sources and receives a durable deferral until the session advances, because byte size never creates an early segment. At most one planned payload per session temporarily duplicates up to 32 MiB in the database, which hosts count in capacity policy.],
       [Preparation snapshots sources under a short session lock, reads objects without that lock, and rechecks the original source pointers and complete segment coverage before committing a plan. Per-batch reads use windows of at most sixteen one-MiB objects under a running byte budget. Admission beyond the snapshot range stays safe.],
-      [Publication admits a #term("term-write-attempt") under the session lock, commits it, then uploads and verifies outside the lock and replaces pointers only after a locked recheck of the fence and the plan. A crash or uncertain PUT leaves a durable plan for retry, an inventoried key and an attempt that blocks erasure completion until the host proves it quiescent. Adapters still bound their external I/O. The archive operation reports true for publication or durable deferral and false for no work or a snapshot invalidated by a competing worker.],
-      [The segment object is gzip-compressed newline-delimited JSON, a versioned session and range header followed by the unchanged encoded batches. Retired keys are eligible for immediate cleanup in passes of at most eight. The reclaim operation rechecks that neither batches nor an active plan reference a key, and later deletion reconciliation follows the host interval.],
+      [Publication admits a #term("term-write-attempt") under the session lock, commits it, then uploads and verifies outside the lock and replaces pointers only after a locked recheck of the fence and the plan. A crash or uncertain PUT leaves a durable plan for retry, and an attempt that blocks erasure completion until the host proves it quiescent. Adapters still bound their external I/O. The archive operation reports true for publication or durable deferral and false for no work or a snapshot invalidated by a competing worker.],
+      [The segment object is gzip-compressed newline-delimited JSON, a versioned session and range header followed by the unchanged encoded batches. The transaction that publishes a segment lists the objects it replaces for deletion, if they have an upload.],
       [Old per-batch objects stay readable and become eligible for idle compaction. A host that must avoid temporary per-batch objects does not run the per-batch archive worker. #adr(9)],
     )
   ])
@@ -124,20 +124,23 @@
       #then[admission and reads refuse the session]
       #then[a fence waits only for upload admission, never for a remote call]
       #then[a fenced session admits no new attempt, so a retained worker cannot admit or retry an upload, while an attempt admitted before the fence may still dispatch and blocks completion until proven quiescent]
-      #then[objects are deleted before recording rows]
+      #then[recording rows are deleted without waiting for the object store]
       #then[retained #term("term-tombstone")s permit idempotent retry and late-object reconciliation]
     ]
     #behavior(title: "Erasure waits for uploads whose outcome is unknown", level: "boundary", area: "Retention")[
       #given[a fenced session with an admitted upload whose PUT failed or was lost without proof of its outcome]
       #when[the caller drives erasure]
       #then[the result reports the count of uploads that might publish and not completion]
-      #then[keys of those uploads are not deleted or counted as done, and the tombstone is not marked reconciled]
-      #then[completion follows only after the host proves every such upload quiescent and every inventoried key is deleted]
+      #then[keys of those uploads are not deleted or counted as done]
+      #then[completion follows only after the host proves every such upload quiescent and every uploaded object is deleted]
     ]
     #points(
-      [A #term("term-deletion-fence") atomically prevents new admission, archive work, search and reads, including for a session ID not yet admitted. It takes the transaction-scoped session lock that admission and upload admission also use, and records only the fence. Each erasure pass lists the keys that are not listed yet, after the fence has committed, so the isolation level of a host transaction around the fence does not matter. Every planned, current and retired key and every attempt key participates in erasure and its repeats. A key that a finished erasure had missed makes the session unfinished again. The transactions that Retrace opens itself always run at read committed. #adr(25)],
-      [Erasure idempotently deletes the objects before clearing recording rows. Each pass tries at most eight keys, chosen at random, and reports erasing, awaiting writers with the unresolved count, or erased. A further operation advances an unfinished fence, or reconciles a completed deletion after a supplied interval, and reports that session and its erasure state. When both kinds are due, each call picks one with equal chance, so neither keeps the other from running, whatever the host's cadence. Within a kind, the one that waited longest since its fence or its last check goes first. It commits the time of the check before the pass runs, so a session whose objects cannot be deleted waits its turn and never keeps other sessions from being erased. A key that cannot be deleted does not undo the other deletions of its pass, but a failed repeat pass of an erased session records nothing, so the session stays erased. A repeat reopens the session only if its finish time is still the one the repeat saw when it began, so a slow repeat never undoes a newer finish. The host's answers and the deletions happen outside any transaction, each answer is recorded by itself, and one short transaction under the session lock marks the deleted keys and counts what is left. A pass starts no deletion after five seconds.],
-      [A #term("term-write-attempt") is completed when PUT returns success. Otherwise it stays in flight or failed until the host proves it quiescent: erasure takes a host function that Retrace calls on every pass for each such attempt with its state, object key, time since admission and time since a returned failure, and Retrace records the basis of each positive answer. #term("term-quiescence") is therefore never inferred from elapsed time since admission, because a paused worker can send its PUT arbitrarily later. A host may rely on time since a returned failure only against a provider-qualified maximum request lifetime. Proving an in-flight attempt quiescent needs two facts: that no local dispatch can still happen, and that no already-issued request can publish, and stopping the worker or revoking its credentials establishes at most the first.],
+      [A #term("term-deletion-fence") atomically prevents new admission, archive work, search and reads, including for a session ID not yet admitted. It takes the transaction-scoped session lock that admission and upload admission also use, and records only the fence, so the isolation level of a host transaction around it does not matter. The transactions that Retrace opens itself always run at read committed. #adr(25)],
+      [Deletion advances in turns, and each turn does one bounded thing. A row turn removes at most 500 batches and 16 MiB of a fenced session's recording rows, and the user reference and metadata with the first one. The turn that removes the session row lists every key that has an upload in the same transaction. An object turn asks the host about each upload to that key that might still publish, records each answer by itself, deletes the object and records that, with no transaction open during a remote call. #adr(24) #adr(26)],
+      [Whether a session is erased is computed: it is fenced, its session row is gone and every listed object was deleted once. None of these facts is ever undone, so an outage, a repeat or a second migration cannot make a finished erasure unfinished.],
+      [Objects that a new segment replaced are in the same list. They are deleted once and repeated only after a fence.],
+      [Row turns and first deletes share one order, the one due longest first, and repeats come when neither is due. A turn is committed before it runs. An object that could not be deleted is due again after as long as it has been listed, between a minute and an hour, so neither failing objects nor new requests hold back the other. A turn's result names its session, its object and the outcome, and an error means only that the store or the database did not answer.],
+      [A #term("term-write-attempt") is completed when PUT returns success, and over when the provider answers that it refused. Otherwise it stays in flight or failed until the host proves it quiescent: deletion takes a host function that Retrace calls on every turn of the object for each such attempt with its state, object key, time since admission and time since a returned failure, and Retrace records the basis of each positive answer. #term("term-quiescence") is therefore never inferred from elapsed time since admission, because a paused worker can send its PUT arbitrarily later. A host may rely on time since a returned failure only against a provider-qualified maximum request lifetime. Proving an in-flight attempt quiescent needs two facts: that no local dispatch can still happen, and that no already-issued request can publish, and stopping the worker or revoking its credentials establishes at most the first.],
       [Object removal is supplied separately from the put and get functions of an object store. #term("term-tombstone")s and object keys are retained because a PUT with an uncertain remote outcome can finish after its worker died, and repeated deletion reconciles that object without making its session readable.],
       [The host owns authorization, deadlines, worker supervision, retry cadence and backup restoration. It reapplies tombstones after restoring a backup and separately qualifies versioned objects, provider snapshots and physical deletion deadlines. Completed erasure does not establish removal from provider versions or backups.],
       [Every ingestion and archive worker is upgraded before retention is enabled, because older workers ignore the fence and do not record attempts. Deleted is an additional failure variant of admission and reads. #adr(15) #adr(19)],
@@ -195,7 +198,7 @@
           provenance: "derived",
           state-type: "generation-state",
           state-machine: "generation-lifecycle",
-        )[planned, current or retired]
+        )[planned or current]
         #relates(cardinality: "n : 1")[archives batches of one *Session record*]
       ]
       #entity(
@@ -207,8 +210,8 @@
         domain: "archive",
         tint: "blue",
       )[
-        #attribute(name: "Object key inventory", type: "Object keys", provenance: "derived")[every planned, current and retired key of the session]
-        #attribute(name: "Erasure completion", type: "Erased, erasing or awaiting writers", provenance: "derived")[whether every write attempt is resolved and erasure finished deleting the session's objects and rows]
+        #attribute(name: "Object key inventory", type: "Object keys", provenance: "derived")[every key of the session that has an upload]
+        #attribute(name: "Erasure completion", type: "Erased, erasing or awaiting writers", provenance: "derived")[computed from what is left: recording rows, objects not deleted yet and uploads that might still publish]
         #attribute(name: "Write attempts", type: "Write attempts", provenance: "derived")[each admitted upload with its immutable key and its in-flight, failed, completed or quiesced state]
         #relates(cardinality: "1 : 0..1")[fences one *Session record* when the session was already admitted]
       ]
@@ -220,7 +223,6 @@
         variants: (
           (id: "planned", description: [The key, digest and payload are committed and the object is not yet published.]),
           (id: "current", description: [The object is the verified publication for its entry range.]),
-          (id: "retired", description: [A later generation replaced the object and its key awaits cleanup.]),
         ),
       )
       #state-machine(
@@ -228,13 +230,12 @@
         subject: "archive-generation",
         state-field: "state",
         state-type: "generation-state",
-        states: ("planned", "current", "retired"),
+        states: ("planned", "current"),
         transitions: (
           ("planned", "current", "publication verified"),
-          ("current", "retired", "replaced by a later generation"),
         ),
         initial: "planned",
-        accepting: ("retired",),
+        accepting: ("current",),
       )
     ]
   ])

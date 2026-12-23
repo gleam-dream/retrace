@@ -1,6 +1,7 @@
 //// Durable admission, session indexing and archival. The caller owns the pool,
 //// object store, migrations and worker lifetime; no process starts on import.
 
+import gleam/bool
 import gleam/dict
 import gleam/dynamic/decode
 import gleam/int
@@ -13,8 +14,14 @@ import pog
 import retrace/wire.{type Batch, type Session}
 import retrace_server/internal/archive
 import retrace_server/internal/read_worker
+import retrace_server/internal/schema
 
 pub type StorageError {
+  /// The provider answered that it did not do what was asked: it stored,
+  /// returned or deleted nothing, and will not do so later. A refused upload is
+  /// over, so return this only for such an answer, never for a timeout.
+  Refused
+  /// No answer. The request may still take effect.
   Unavailable
   Missing
   InvalidObject
@@ -30,8 +37,8 @@ pub type ObjectStore {
 pub type Error {
   InvalidBatch(wire.Error)
   Database(pog.QueryError)
-  /// The database holds a schema from before write attempts. `migrate` refuses
-  /// it unchanged: start from an empty database.
+  /// `migrate` cannot use the schema in the database and left it unchanged. One
+  /// from before 0.1.0 has no upgrade: start from an empty database.
   UnsupportedSchema(String)
   /// The upload does not prove the write capability of an open session: the
   /// session was never opened here, or the token is not the one issued with it.
@@ -59,7 +66,8 @@ pub type WriteState {
   Failed
   /// `put` returned success, so the provider finished the write.
   Completed
-  /// The host's `quiesced` function proved that it cannot publish later.
+  /// It cannot publish later: the host's `quiesced` function said so, or the
+  /// provider refused the upload.
   Quiesced
 }
 
@@ -90,10 +98,10 @@ pub type Quiescence {
   Quiescent(basis: String)
 }
 
-/// What erasure needs from the host: object removal, and the host's own
-/// decision on each attempt that might still publish. Erasure calls both on
-/// every pass, outside any transaction. Calls for one session can overlap when
-/// two workers erase it, so both functions must allow that.
+/// What deletion needs from the host: object removal, and the host's own
+/// decision on each attempt that might still publish. Both run outside any
+/// transaction. Two workers can call them at the same time for one object, so
+/// both must allow that.
 pub type Eraser {
   Eraser(
     remove: fn(String) -> Result(Nil, StorageError),
@@ -101,16 +109,45 @@ pub type Eraser {
   )
 }
 
-/// Progress of erasing a fenced session. Only `Erased` is definitive.
+/// What is left of a fenced session. `Erased` is final.
 pub type Erasure {
-  /// No upload can publish later; further passes delete the remaining keys.
+  /// No upload can publish later. Recording rows or objects are left.
   Erasing
-  /// This many admitted uploads might still publish. Deletion of their keys
-  /// waits, and the session stays incompletely erased.
+  /// This many admitted uploads might still publish, so their objects wait.
   AwaitingWriters(unresolved: Int)
-  /// Every upload is resolved, every inventoried key is deleted and the
-  /// recording rows are cleared.
+  /// No recording row is left, and every object that was ever uploaded is
+  /// deleted.
   Erased
+}
+
+/// What one turn of `delete_next` did.
+pub type Deletion {
+  /// Some recording rows of a fenced session went, perhaps the last ones.
+  RowsCleared(session_id: String, erasure: Erasure)
+  /// One object had its turn. `erasure` is `None` for a replaced object of a
+  /// recording that is not fenced.
+  ObjectTried(
+    session_id: String,
+    object_key: String,
+    outcome: DeleteOutcome,
+    erasure: Option(Erasure),
+  )
+}
+
+pub type DeleteOutcome {
+  ObjectDeleted
+  /// The host could not say that every upload to this key is over, so nothing
+  /// was deleted. The object gets another turn.
+  UploadStillOpen
+  /// The store answered that it did not delete. The object gets another turn.
+  DeleteRefused
+}
+
+/// Why a worker's turn has no result. Wait before the next call. The item has
+/// already given up its turn, so waiting does not hold back the others.
+pub type WorkerError {
+  StoreUnanswered(session_id: String, object_key: String)
+  DatabaseFailed(pog.QueryError)
 }
 
 pub type Summary {
@@ -145,62 +182,35 @@ type Chunk {
   )
 }
 
-/// Create the schema. A database that already holds tombstones from before write
-/// attempts is refused with `UnsupportedSchema` before any statement runs.
+/// Create the schema, or upgrade one from 0.1 or 0.2. A database from before
+/// 0.1.0, or from a later version than this one, is refused with
+/// `UnsupportedSchema` and stays unchanged. Stop every process that runs an older
+/// version first.
 pub fn migrate(db: pog.Connection) -> Result(Nil, Error) {
-  use legacy <- result.try(
-    pog.query(
-      "SELECT to_regclass('retrace_tombstones') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('retrace_tombstones') AND attname='checked_at' AND NOT attisdropped)",
-    )
-    |> select(decode.field(0, decode.bool, decode.success), db),
+  use found <- result.try(
+    pog.query(schema.found)
+    |> select(decode.field(0, decode.string, decode.success), db),
   )
-  case legacy {
-    [True] ->
+  case found {
+    ["marked"] -> {
+      use versions <- result.try(
+        pog.query("SELECT version FROM retrace_schema")
+        |> select(decode.field(0, decode.int, decode.success), db),
+      )
+      case versions == [schema.version] {
+        True -> Ok(Nil)
+        False ->
+          Error(UnsupportedSchema(
+            "a different version of retrace_server made this schema",
+          ))
+      }
+    }
+    ["old"] ->
       Error(UnsupportedSchema(
         "retrace_tombstones predates write attempts and has no upgrade path; migrate an empty database",
       ))
-    _ -> create_schema(db)
+    _ -> pog.query(schema.upgrade) |> run(db)
   }
-}
-
-fn create_schema(db: pog.Connection) -> Result(Nil, Error) {
-  [
-    "CREATE TABLE IF NOT EXISTS retrace_tombstones (session_id text PRIMARY KEY, fenced_at timestamptz NOT NULL DEFAULT now(), reconciled_at timestamptz, checked_at timestamptz)",
-    "CREATE TABLE IF NOT EXISTS retrace_deletion_objects (session_id text NOT NULL REFERENCES retrace_tombstones(session_id), object_key text NOT NULL, deleted_at timestamptz, PRIMARY KEY(session_id,object_key))",
-    "CREATE TABLE IF NOT EXISTS retrace_write_attempts (
-      attempt_id bigserial PRIMARY KEY, session_id text NOT NULL, object_key text NOT NULL,
-      state text NOT NULL DEFAULT 'in_flight' CHECK(state IN ('in_flight','failed','completed','quiesced')),
-      basis text, admitted_at timestamptz NOT NULL DEFAULT clock_timestamp(), failed_at timestamptz,
-      resolved_at timestamptz,
-      CHECK((state IN ('in_flight','failed'))=(resolved_at IS NULL)), CHECK(state<>'failed' OR failed_at IS NOT NULL))",
-    "CREATE INDEX IF NOT EXISTS retrace_write_attempts_session ON retrace_write_attempts(session_id, state)",
-    "CREATE TABLE IF NOT EXISTS retrace_sessions (
-      id text PRIMARY KEY, user_ref text NOT NULL, metadata text NOT NULL,
-      sequence bigint NOT NULL DEFAULT 0, elapsed_ms bigint NOT NULL DEFAULT 0,
-      created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())",
-    // Sessions admitted before server-issued identity have no digest, so no
-    // upload can prove them and they accept no further batches.
-    "ALTER TABLE retrace_sessions ADD COLUMN IF NOT EXISTS write_digest text",
-    "CREATE INDEX IF NOT EXISTS retrace_user_sessions ON retrace_sessions(user_ref, updated_at DESC)",
-    "CREATE TABLE IF NOT EXISTS retrace_chunks (
-      session_id text NOT NULL REFERENCES retrace_sessions(id), start_sequence bigint NOT NULL,
-      end_sequence bigint NOT NULL, payload text, digest text NOT NULL, object_key text NOT NULL,
-      PRIMARY KEY(session_id, start_sequence))",
-    "ALTER TABLE retrace_chunks ADD COLUMN IF NOT EXISTS archive_format smallint NOT NULL DEFAULT 1 CHECK(archive_format IN (1,2))",
-    "CREATE TABLE IF NOT EXISTS retrace_archive_objects (
-      object_key text PRIMARY KEY, session_id text NOT NULL REFERENCES retrace_sessions(id),
-      start_sequence bigint NOT NULL, end_sequence bigint NOT NULL, digest text NOT NULL,
-      state text NOT NULL CHECK(state IN ('planned','current','retired')), payload text,
-      created_at timestamptz NOT NULL DEFAULT now(), last_deleted_at timestamptz,
-      CHECK(end_sequence>start_sequence), CHECK((state='planned')=(payload IS NOT NULL)))",
-    "CREATE UNIQUE INDEX IF NOT EXISTS retrace_archive_one_plan ON retrace_archive_objects(session_id) WHERE state='planned'",
-    "CREATE UNIQUE INDEX IF NOT EXISTS retrace_archive_current_segment ON retrace_archive_objects(session_id,start_sequence) WHERE state='current'",
-    "CREATE TABLE IF NOT EXISTS retrace_archive_deferrals (
-      session_id text NOT NULL REFERENCES retrace_sessions(id), start_sequence bigint NOT NULL,
-      end_sequence bigint NOT NULL, observed_sequence bigint NOT NULL,
-      PRIMARY KEY(session_id,start_sequence))",
-  ]
-  |> list.try_each(fn(sql) { pog.query(sql) |> run(db) })
 }
 
 fn head_decoder() -> decode.Decoder(Head) {
@@ -215,17 +225,27 @@ fn transaction(
   db: pog.Connection,
   work: fn(pog.Connection) -> Result(value, Error),
 ) -> Result(value, Error) {
+  read_committed(db, Database, work)
+}
+
+/// Retrace's own transactions. After waiting for the session lock they must see
+/// what the previous holder committed, whatever the database's default is.
+fn read_committed(
+  db: pog.Connection,
+  database: fn(pog.QueryError) -> error,
+  work: fn(pog.Connection) -> Result(value, error),
+) -> Result(value, error) {
   pog.transaction(db, fn(tx) {
-    // After waiting for the session lock, a transaction must see what the
-    // previous holder committed, whatever the database's default is.
     use _ <- result.try(
-      pog.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED") |> run(tx),
+      pog.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+      |> execute(tx)
+      |> result.map_error(database),
     )
     work(tx)
   })
   |> result.map_error(fn(error) {
     case error {
-      pog.TransactionQueryError(error) -> Database(error)
+      pog.TransactionQueryError(error) -> database(error)
       pog.TransactionRolledBack(error) -> error
     }
   })
@@ -245,7 +265,7 @@ fn live_transaction(
 }
 
 fn run(query: pog.Query(row), db: pog.Connection) -> Result(Nil, Error) {
-  pog.execute(query, db) |> result.replace(Nil) |> result.map_error(Database)
+  execute(query, db) |> result.map_error(Database)
 }
 
 fn select(
@@ -253,10 +273,33 @@ fn select(
   row: decode.Decoder(row),
   db: pog.Connection,
 ) -> Result(List(row), Error) {
+  rows(query, row, db) |> result.map_error(Database)
+}
+
+fn execute(
+  query: pog.Query(row),
+  db: pog.Connection,
+) -> Result(Nil, pog.QueryError) {
+  pog.execute(query, db) |> result.replace(Nil)
+}
+
+fn rows(
+  query: pog.Query(ignored),
+  row: decode.Decoder(row),
+  db: pog.Connection,
+) -> Result(List(row), pog.QueryError) {
   pog.returning(query, row)
   |> pog.execute(db)
   |> result.map(fn(returned) { returned.rows })
-  |> result.map_error(Database)
+}
+
+fn first(
+  query: pog.Query(ignored),
+  row: decode.Decoder(row),
+  db: pog.Connection,
+) -> Result(Option(row), pog.QueryError) {
+  rows(query, row, db)
+  |> result.map(fn(rows) { list.first(rows) |> option.from_result })
 }
 
 /// Open a session for the stated metadata. The server chooses the session id
@@ -524,10 +567,15 @@ fn dispatch(
   case store.put(key, body) {
     Ok(_) ->
       settle_write(db, attempt, "completed", Some("put returned success"))
+      |> result.map_error(Database)
     Error(error) -> {
       // Best effort: if recording fails the attempt stays in flight, which is
       // equally unproven.
-      let _ = settle_write(db, attempt, "failed", None)
+      let _ = case error {
+        Refused ->
+          settle_write(db, attempt, "quiesced", Some("the provider refused it"))
+        _ -> settle_write(db, attempt, "failed", None)
+      }
       Error(Storage(error))
     }
   }
@@ -539,14 +587,14 @@ fn settle_write(
   attempt: Int,
   state: String,
   basis: Option(String),
-) -> Result(Nil, Error) {
+) -> Result(Nil, pog.QueryError) {
   pog.query(
     "UPDATE retrace_write_attempts SET state=$2,basis=$3,resolved_at=CASE WHEN $2 IN ('completed','quiesced') THEN clock_timestamp() END,failed_at=CASE WHEN $2='failed' THEN clock_timestamp() ELSE failed_at END WHERE attempt_id=$1 AND state IN ('in_flight','failed')",
   )
   |> pog.parameter(pog.int(attempt))
   |> pog.parameter(pog.text(state))
   |> pog.parameter(pog.nullable(pog.text, basis))
-  |> run(db)
+  |> execute(db)
 }
 
 fn attempt_decoder() -> decode.Decoder(WriteAttempt) {
@@ -587,11 +635,14 @@ pub fn write_attempts(
 /// A transaction-scoped lock also exists before first admission, so fencing an
 /// unknown session prevents its creation. Hash collisions only serialize work.
 fn lock_session(db: pog.Connection, id: String) -> Result(Nil, Error) {
+  lock_query(id) |> run(db)
+}
+
+fn lock_query(id: String) -> pog.Query(Nil) {
   pog.query(
     "SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('retrace:' || $1, 0))",
   )
   |> pog.parameter(pog.text(id))
-  |> run(db)
 }
 
 fn require_live(db: pog.Connection, id: String) -> Result(Nil, Error) {
@@ -606,8 +657,12 @@ fn require_live(db: pog.Connection, id: String) -> Result(Nil, Error) {
   }
 }
 
-/// Commit a permanent admission/read/archive fence. `erase` finds the objects
-/// afterwards. The caller owns authorization and retention deadlines.
+/// Commit a permanent fence: the session admits, reads and archives nothing any
+/// more. `delete_next` then removes its rows and objects. Confirm the end with
+/// `erasure_status`. The caller owns authorization and retention deadlines.
+///
+/// Fencing an erased session again makes its objects due for a repeated delete,
+/// for example after a backup of the store was restored.
 pub fn fence(db: pog.Connection, id: String) -> Result(Nil, Error) {
   transaction(db, fn(tx) { fence_in_transaction(tx, id) })
 }
@@ -625,270 +680,288 @@ pub fn fence_in_transaction(
   id: String,
 ) -> Result(Nil, Error) {
   use _ <- result.try(lock_session(tx, id))
+  use _ <- result.try(
+    pog.query(
+      "INSERT INTO retrace_tombstones(session_id) VALUES($1) ON CONFLICT DO NOTHING",
+    )
+    |> pog.parameter(pog.text(id))
+    |> run(tx),
+  )
   pog.query(
-    "INSERT INTO retrace_tombstones(session_id) VALUES($1) ON CONFLICT DO NOTHING",
+    "UPDATE retrace_deletion_objects SET due_at=now() WHERE session_id=$1 AND deleted_at IS NOT NULL",
   )
   |> pog.parameter(pog.text(id))
   |> run(tx)
 }
 
-/// Begin a pass over a fenced session: note the time and list every object key
-/// that is not listed yet. A session without a fence is left alone.
-///
-/// The keys are read here and not in the fence, whose transaction may belong to
-/// the host and may not see every row. Whoever sees the committed fence sees
-/// every key, because the session lock let earlier work commit first and the
-/// fence admits none after it. A finished session with a new key is unfinished.
-fn begin_pass(db: pog.Connection, id: String) -> Result(Nil, Error) {
-  pog.query(
-    "WITH known AS (
-      SELECT object_key FROM retrace_chunks WHERE session_id=$1
-      UNION SELECT object_key FROM retrace_archive_objects WHERE session_id=$1
-      UNION SELECT object_key FROM retrace_write_attempts WHERE session_id=$1
-      EXCEPT SELECT object_key FROM retrace_deletion_objects WHERE session_id=$1
-    ), found AS (
-      INSERT INTO retrace_deletion_objects(session_id,object_key)
-      SELECT t.session_id,k.object_key FROM retrace_tombstones t CROSS JOIN known k
-      WHERE t.session_id=$1 ORDER BY k.object_key ON CONFLICT DO NOTHING RETURNING object_key
-    )
-    UPDATE retrace_tombstones SET checked_at=clock_timestamp(),
-      reconciled_at=CASE WHEN EXISTS(SELECT 1 FROM found) THEN NULL ELSE reconciled_at END
-    WHERE session_id=$1",
-  )
-  |> pog.parameter(pog.text(id))
-  |> run(db)
-}
-
-fn count(db: pog.Connection, sql: String, id: String) -> Result(Int, Error) {
-  use rows <- result.try(
-    pog.query(sql)
-    |> pog.parameter(pog.text(id))
-    |> select(decode.field(0, decode.int, decode.success), db),
-  )
-  Ok(list.first(rows) |> result.unwrap(0))
-}
-
-/// Ask the host about every attempt that might still publish and record each
-/// quiescent answer with its basis. A `MayPublish` answer changes nothing.
-fn ask_host(
-  tx: pog.Connection,
-  eraser: Eraser,
-  id: String,
-) -> Result(Nil, Error) {
-  use pending <- result.try(
-    pog.query(
-      attempt_select
-      <> " WHERE session_id=$1 AND state IN ('in_flight','failed') ORDER BY attempt_id",
-    )
-    |> pog.parameter(pog.text(id))
-    |> select(attempt_decoder(), tx),
-  )
-  list.try_each(pending, fn(attempt) {
-    case eraser.quiesced(attempt) {
-      Quiescent(basis) -> settle_write(tx, attempt.id, "quiesced", Some(basis))
-      MayPublish -> Ok(Nil)
-    }
-  })
-}
-
-const unresolved_count =
-  "SELECT count(*) FROM retrace_write_attempts WHERE session_id=$1 AND state IN ('in_flight','failed')"
-
-/// Report whether a session is erased, erasing or waiting on uploads that might
-/// still publish. `None` means the session has no fence.
+/// Report what is left of a session: erased, erasing, or waiting for uploads that
+/// might still publish. `None` means the session has no fence. Ask at any time;
+/// once it is `Erased` it stays so.
 pub fn erasure_status(
   db: pog.Connection,
   id: String,
 ) -> Result(Option(Erasure), Error) {
-  use fenced <- result.try(
-    pog.query(
-      "SELECT reconciled_at IS NOT NULL FROM retrace_tombstones WHERE session_id=$1",
-    )
-    |> pog.parameter(pog.text(id))
-    |> select(decode.field(0, decode.bool, decode.success), db),
-  )
-  case fenced {
-    [] -> Ok(None)
-    [True, ..] -> Ok(Some(Erased))
-    [False, ..] -> {
-      use unresolved <- result.try(count(db, unresolved_count, id))
-      case unresolved {
-        0 -> Ok(Some(Erasing))
-        _ -> Ok(Some(AwaitingWriters(unresolved)))
-      }
-    }
-  }
+  erasure(db, id) |> result.map_error(Database)
 }
 
-// When the session was completed, exact enough to tell two completions apart.
-const finish_micros = "(extract(epoch FROM reconciled_at)*1000000)::bigint"
+fn erasure(
+  db: pog.Connection,
+  id: String,
+) -> Result(Option(Erasure), pog.QueryError) {
+  let decoder = {
+    use unresolved <- decode.field(0, decode.int)
+    use left <- decode.field(1, decode.bool)
+    decode.success(case unresolved, left {
+      0, False -> Erased
+      0, True -> Erasing
+      _, _ -> AwaitingWriters(unresolved)
+    })
+  }
+  pog.query(
+    "SELECT (SELECT count(*) FROM retrace_write_attempts a WHERE a.session_id=t.session_id AND a.state IN ('in_flight','failed')),
+      EXISTS(SELECT 1 FROM retrace_sessions s WHERE s.id=t.session_id)
+      OR EXISTS(SELECT 1 FROM retrace_deletion_objects d WHERE d.session_id=t.session_id AND d.deleted_at IS NULL)
+    FROM retrace_tombstones t WHERE t.session_id=$1",
+  )
+  |> pog.parameter(pog.text(id))
+  |> first(decoder, db)
+}
 
-/// Idempotently erase a fenced session and report its definitive state. Each
-/// pass first lists the session's object keys, and asks the host, through
-/// `eraser.quiesced`, about every attempt that might still publish. Keys owned
-/// by an attempt not yet proven quiescent are never deleted or counted as done,
-/// and the result is `AwaitingWriters`. Each pass tries at most 8 keys, chosen
-/// at random so that keys that keep failing cannot hold back the others, and
-/// starts no delete after 5 seconds. A pass with a failed key keeps what
-/// succeeded and returns the first error. Neither function of the `Eraser` runs
-/// inside a transaction. Recording rows are cleared and the tombstone is marked
-/// reconciled only once every attempt is completed or quiescent and every key
-/// deleted. Repeating a completed session deletes its retained keys again,
-/// which also covers a backup restore that brought objects back.
-pub fn erase(
+/// Take one turn of deletion, for whatever is due: some recording rows of a
+/// fenced session, or one object. Call it again while it returns `Some`. `None`
+/// means that nothing is due, and an error that you should wait.
+///
+/// Rows never wait for the object store. Rows and first deletes share one order,
+/// the one due longest first; repeats come when neither is due. An object that
+/// could not be deleted is due again after as long as it has been listed, at least
+/// a minute and at most an hour, so it holds back no other.
+///
+/// The objects of a fenced session are deleted again every `interval_seconds`,
+/// which covers a restored backup and an upload that the host wrongly called over.
+pub fn delete_next(
   db: pog.Connection,
   eraser: Eraser,
-  id: String,
-) -> Result(Erasure, Error) {
-  use _ <- result.try(begin_pass(db, id))
-  use fences <- result.try(
+  interval_seconds: Int,
+) -> Result(Option(Deletion), WorkerError) {
+  use rows <- database(
     pog.query(
-      "SELECT "
-      <> finish_micros
-      <> " FROM retrace_tombstones WHERE session_id=$1",
+      "UPDATE retrace_tombstones SET due_at=now()+interval '1 minute' WHERE session_id=(SELECT t.session_id FROM retrace_tombstones t JOIN retrace_sessions s ON s.id=t.session_id WHERE t.due_at<=now() AND t.due_at<=coalesce((SELECT min(due_at) FROM retrace_deletion_objects WHERE deleted_at IS NULL),'infinity') ORDER BY t.due_at LIMIT 1 FOR UPDATE OF t SKIP LOCKED) RETURNING session_id",
     )
-    |> pog.parameter(pog.text(id))
-    |> select(decode.field(0, decode.optional(decode.int), decode.success), db),
+    |> first(decode.field(0, decode.string, decode.success), db),
   )
-  case fences {
-    [] -> Error(Conflict)
-    [finish, ..] -> {
-      use _ <- result.try(ask_host(db, eraser, id))
-      let repeated = finish != None
-      use keys <- result.try(
-        pog.query(
-          "SELECT object_key FROM retrace_deletion_objects d WHERE d.session_id=$1 AND ($2 OR d.deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM retrace_write_attempts a WHERE a.session_id=d.session_id AND a.object_key=d.object_key AND a.state IN ('in_flight','failed')) ORDER BY random() LIMIT 8",
-        )
-        |> pog.parameter(pog.text(id))
-        |> pog.parameter(pog.bool(repeated))
-        |> select(decode.field(0, decode.string, decode.success), db),
+  case rows {
+    Some(id) -> {
+      use _ <- database(clear_rows(db, id))
+      use state <- database(erasure(db, id))
+      Ok(Some(RowsCleared(id, option.unwrap(state, Erasing))))
+    }
+    None -> {
+      use new <- database(
+        claim_object(
+          db,
+          "deleted_at IS NULL AND due_at<=now() ORDER BY due_at",
+          [],
+        ),
       )
-      // The fence is permanent and admits no new upload, so these keys stay
-      // safe to delete without the lock, by any number of workers. A deletion
-      // whose mark is lost is only repeated.
-      let #(deleted, outcome) =
-        remove_keys(eraser, keys, monotonic_ms() + 5000, [], Ok(Nil))
-      case repeated, outcome {
-        // Nothing was written, so a completed session stays completed.
-        True, Error(error) -> Error(Storage(error))
-        _, _ -> {
-          use state <- result.try(mark_deleted(db, id, deleted, finish))
-          outcome |> result.replace(state) |> result.map_error(Storage)
+      use object <- database(case new {
+        Some(_) -> Ok(new)
+        None ->
+          claim_object(
+            db,
+            "deleted_at IS NOT NULL AND due_at<=now() ORDER BY due_at",
+            [],
+          )
+      })
+      case object {
+        None -> Ok(None)
+        Some(object) -> {
+          let interval = Some(int.max(interval_seconds, 1))
+          use outcome <- result.try(delete_object(db, eraser, object, interval))
+          use state <- database(erasure(db, object.session_id))
+          Ok(Some(ObjectTried(object.session_id, object.key, outcome, state)))
         }
       }
     }
   }
 }
 
-// Holds no lock or connection: the database pool drops a connection held for
-// 5 seconds, and one remote call may take that long.
-fn remove_keys(
-  eraser: Eraser,
-  keys: List(String),
-  deadline: Int,
-  deleted: List(String),
-  outcome: Result(Nil, StorageError),
-) -> #(List(String), Result(Nil, StorageError)) {
-  case keys {
-    [] -> #(deleted, outcome)
-    [key, ..rest] -> {
-      let #(deleted, outcome) = case eraser.remove(key) {
-        Ok(_) -> #([key, ..deleted], outcome)
-        Error(error) -> #(deleted, result.try(outcome, fn(_) { Error(error) }))
-      }
-      case monotonic_ms() < deadline {
-        True -> remove_keys(eraser, rest, deadline, deleted, outcome)
-        False -> #(deleted, outcome)
-      }
-    }
-  }
-}
-
-// Record the deletions of one pass and, if they were the last, complete the
-// session. The lock makes two workers that finish together count in turn.
-fn mark_deleted(
+/// Take one step for this fenced session now, due or not, and report what is
+/// left. `None` means the session has no fence. Once the session is erased, each
+/// call repeats the delete of one object.
+pub fn erase(
   db: pog.Connection,
+  eraser: Eraser,
   id: String,
-  deleted: List(String),
-  finish: Option(Int),
-) -> Result(Erasure, Error) {
-  use tx <- transaction(db)
-  use _ <- result.try(lock_session(tx, id))
-  // A repeat of a completed session starts its deletions over, unless another
-  // repeat has completed it since this pass began.
-  use _ <- result.try(
-    pog.query(
-      "WITH reopened AS (UPDATE retrace_tombstones SET reconciled_at=NULL WHERE session_id=$1 AND "
-      <> finish_micros
-      <> "=$2 RETURNING session_id) UPDATE retrace_deletion_objects SET deleted_at=NULL WHERE session_id IN (SELECT session_id FROM reopened)",
-    )
-    |> pog.parameter(pog.text(id))
-    |> pog.parameter(pog.nullable(pog.int, finish))
-    |> run(tx),
-  )
-  use _ <- result.try(
-    pog.query(
-      "UPDATE retrace_deletion_objects SET deleted_at=now() WHERE session_id=$1 AND object_key=ANY($2)",
-    )
-    |> pog.parameter(pog.text(id))
-    |> pog.parameter(pog.array(pog.text, deleted))
-    |> run(tx),
-  )
-  use unresolved <- result.try(count(tx, unresolved_count, id))
-  use remaining <- result.try(count(
-    tx,
-    "SELECT count(*) FROM retrace_deletion_objects WHERE session_id=$1 AND deleted_at IS NULL",
-    id,
-  ))
-  case unresolved, remaining {
-    0, 0 -> {
-      use _ <- result.try(
-        [
-          "DELETE FROM retrace_archive_objects WHERE session_id=$1",
-          "DELETE FROM retrace_archive_deferrals WHERE session_id=$1",
-          "DELETE FROM retrace_chunks WHERE session_id=$1",
-          "DELETE FROM retrace_sessions WHERE id=$1",
-        ]
-        |> list.try_each(fn(sql) {
-          pog.query(sql) |> pog.parameter(pog.text(id)) |> run(tx)
-        }),
-      )
-      pog.query(
-        "UPDATE retrace_tombstones SET reconciled_at=now() WHERE session_id=$1",
-      )
-      |> pog.parameter(pog.text(id))
-      |> run(tx)
-      |> result.replace(Erased)
+) -> Result(Option(Erasure), WorkerError) {
+  use state <- database(erasure(db, id))
+  use _ <- result.try(case state {
+    None -> Ok(Nil)
+    Some(_) -> {
+      use cleared <- database(clear_rows(db, id))
+      case cleared {
+        True -> Ok(Nil)
+        False -> {
+          use object <- database(
+            claim_object(
+              db,
+              "session_id=$1 ORDER BY deleted_at IS NOT NULL,due_at",
+              [id],
+            ),
+          )
+          case object {
+            None -> Ok(Nil)
+            Some(object) ->
+              delete_object(db, eraser, object, None) |> result.replace(Nil)
+          }
+        }
+      }
     }
-    0, _ -> Ok(Erasing)
-    waiting, _ -> Ok(AwaitingWriters(waiting))
+  })
+  use state <- database(erasure(db, id))
+  Ok(state)
+}
+
+fn database(
+  result: Result(a, pog.QueryError),
+  next: fn(a) -> Result(b, WorkerError),
+) -> Result(b, WorkerError) {
+  result |> result.map_error(DatabaseFailed) |> result.try(next)
+}
+
+/// Remove at most 500 batches and 16 MiB of a fenced session's rows, so that a
+/// step stays far below the 5 seconds a pooled connection is held. `False` means
+/// that no row was left.
+///
+/// The last step lists every object key that has an upload, and removes the
+/// session row with it. So a fenced session without that row has no other rows,
+/// and all its keys are listed. The fence itself cannot list them: its
+/// transaction may belong to the host and may not see every upload.
+fn clear_rows(db: pog.Connection, id: String) -> Result(Bool, pog.QueryError) {
+  let step = fn(tx, sql) {
+    pog.query(sql) |> pog.parameter(pog.text(id)) |> execute(tx)
+  }
+  use tx <- read_committed(db, fn(error) { error })
+  use _ <- result.try(lock_query(id) |> execute(tx))
+  use session <- result.try(
+    pog.query("SELECT 1 FROM retrace_sessions WHERE id=$1")
+    |> pog.parameter(pog.text(id))
+    |> first(decode.field(0, decode.int, decode.success), tx),
+  )
+  case session {
+    None -> Ok(False)
+    Some(_) -> {
+      use _ <- result.try(step(
+        tx,
+        "UPDATE retrace_sessions SET user_ref='',metadata='',write_digest=NULL WHERE id=$1 AND metadata<>''",
+      ))
+      use _ <- result.try(step(
+        tx,
+        "DELETE FROM retrace_chunks WHERE session_id=$1 AND start_sequence IN (
+          SELECT start_sequence FROM (
+            SELECT start_sequence,row_number() OVER (ORDER BY start_sequence) AS n,
+              sum(coalesce(octet_length(payload),0)) OVER (ORDER BY start_sequence) AS bytes
+            FROM (SELECT start_sequence,payload FROM retrace_chunks WHERE session_id=$1 ORDER BY start_sequence LIMIT 500) few
+          ) sized WHERE n=1 OR bytes<=16777216)",
+      ))
+      use left <- result.try(
+        pog.query("SELECT 1 FROM retrace_chunks WHERE session_id=$1 LIMIT 1")
+        |> pog.parameter(pog.text(id))
+        |> first(decode.field(0, decode.int, decode.success), tx),
+      )
+      use _ <- result.try(
+        list.try_each(
+          case left {
+            Some(_) -> [
+              "UPDATE retrace_tombstones SET due_at=now() WHERE session_id=$1",
+            ]
+            None -> [
+              "INSERT INTO retrace_deletion_objects(session_id,object_key) SELECT DISTINCT session_id,object_key FROM retrace_write_attempts WHERE session_id=$1 ON CONFLICT DO NOTHING",
+              "DELETE FROM retrace_archive_objects WHERE session_id=$1",
+              "DELETE FROM retrace_archive_deferrals WHERE session_id=$1",
+              "DELETE FROM retrace_sessions WHERE id=$1",
+              "UPDATE retrace_tombstones SET due_at='infinity' WHERE session_id=$1",
+            ]
+          },
+          step(tx, _),
+        ),
+      )
+      Ok(True)
+    }
   }
 }
 
-/// Advance one tombstone that is unfinished, or completed longer ago than
-/// `interval_seconds`, and report its erasure state. When both kinds are due,
-/// each call picks one of them with equal chance, so neither can hold back the
-/// other. Within a kind, the one that waited longest since its fence or its last
-/// check goes first. `None` means no tombstone is due.
-pub fn erase_next(
+type Object {
+  Object(session_id: String, key: String)
+}
+
+/// Take the turn of one object. It commits before the host or the store is
+/// asked, and already sets the next turn as if this one failed.
+fn claim_object(
+  db: pog.Connection,
+  which: String,
+  parameters: List(String),
+) -> Result(Option(Object), pog.QueryError) {
+  let decoder = {
+    use session <- decode.field(0, decode.string)
+    use key <- decode.field(1, decode.string)
+    decode.success(Object(session, key))
+  }
+  pog.query(
+    "UPDATE retrace_deletion_objects SET due_at=now()+least(greatest(now()-listed_at,interval '1 minute'),interval '1 hour') WHERE (session_id,object_key)=(SELECT session_id,object_key FROM retrace_deletion_objects WHERE "
+    <> which
+    <> " LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING session_id,object_key",
+  )
+  |> list.fold(parameters, _, fn(query, value) {
+    pog.parameter(query, pog.text(value))
+  })
+  |> first(decoder, db)
+}
+
+/// Delete one claimed object, with no connection held while the host or the store
+/// is asked: the pool drops one that is held for 5 seconds. A listed key never
+/// gets a new upload, so it stays safe to delete, also by two workers.
+fn delete_object(
   db: pog.Connection,
   eraser: Eraser,
-  interval_seconds: Int,
-) -> Result(Option(#(String, Erasure)), Error) {
-  // The turn commits before the pass runs, so a pass that fails does not pick
-  // its session again at once. The subselect draws once for the whole query.
-  use rows <- result.try(
+  object: Object,
+  interval: Option(Int),
+) -> Result(DeleteOutcome, WorkerError) {
+  use uploads <- database(
     pog.query(
-      "UPDATE retrace_tombstones SET checked_at=clock_timestamp() WHERE session_id=(SELECT session_id FROM retrace_tombstones WHERE reconciled_at IS NULL OR reconciled_at < now() - ($1 * interval '1 second') ORDER BY (reconciled_at IS NULL)=(SELECT random()<0.5),greatest(checked_at,fenced_at) LIMIT 1) RETURNING session_id",
+      attempt_select
+      <> " WHERE session_id=$1 AND object_key=$2 AND state IN ('in_flight','failed') ORDER BY attempt_id",
     )
-    |> pog.parameter(pog.int(int.max(interval_seconds, 1)))
-    |> select(decode.field(0, decode.string, decode.success), db),
+    |> pog.parameter(pog.text(object.session_id))
+    |> pog.parameter(pog.text(object.key))
+    |> rows(attempt_decoder(), db),
   )
-  case rows {
-    [] -> Ok(None)
-    [id, ..] ->
-      erase(db, eraser, id)
-      |> result.map(fn(state) { Some(#(id, state)) })
+  use over <- database(
+    list.try_map(uploads, fn(upload) {
+      case eraser.quiesced(upload) {
+        MayPublish -> Ok(False)
+        Quiescent(basis) ->
+          settle_write(db, upload.id, "quiesced", Some(basis))
+          |> result.replace(True)
+      }
+    }),
+  )
+  use <- bool.guard(list.contains(over, False), Ok(UploadStillOpen))
+  case eraser.remove(object.key) {
+    Ok(_) | Error(Missing) -> {
+      // Only the objects of a fenced session are deleted again.
+      use _ <- database(
+        pog.query(
+          "UPDATE retrace_deletion_objects SET deleted_at=coalesce(deleted_at,now()),due_at=CASE WHEN EXISTS(SELECT 1 FROM retrace_tombstones WHERE session_id=$1) THEN coalesce(now()+$3*interval '1 second',due_at) ELSE 'infinity' END WHERE session_id=$1 AND object_key=$2",
+        )
+        |> pog.parameter(pog.text(object.session_id))
+        |> pog.parameter(pog.text(object.key))
+        |> pog.parameter(pog.nullable(pog.int, interval))
+        |> execute(db),
+      )
+      Ok(ObjectDeleted)
+    }
+    Error(Refused) | Error(InvalidObject) -> Ok(DeleteRefused)
+    Error(Unavailable) -> Error(StoreUnanswered(object.session_id, object.key))
   }
 }
 
@@ -1096,9 +1169,6 @@ fn digest(input: String) -> String
 /// Compares two digests in time independent of where they differ.
 @external(erlang, "retrace_server_ffi", "same_digest")
 fn same_digest(given: String, expected: String) -> Bool
-
-@external(erlang, "retrace_server_ffi", "monotonic_ms")
-fn monotonic_ms() -> Int
 
 /// URL-safe base64 of this many cryptographically strong random bytes.
 @external(erlang, "retrace_server_ffi", "random_token")
@@ -1399,6 +1469,7 @@ fn reserve_plan(
   payload: String,
 ) -> Result(Prepared, Error) {
   let hash = digest(payload)
+  // Random, so that a key listed for deletion is never planned again.
   let key =
     "sessions/"
     <> snapshot.id
@@ -1407,13 +1478,13 @@ fn reserve_plan(
     <> "-"
     <> int.to_string(snapshot.end)
     <> "-"
-    <> hash
+    <> random_token(16)
     <> ".ndjson.gz"
   let plan =
     ArchivePlan(snapshot.id, key, snapshot.start, snapshot.end, hash, payload)
-  use inserted <- result.try(
+  use _ <- result.try(
     pog.query(
-      "INSERT INTO retrace_archive_objects(session_id,object_key,start_sequence,end_sequence,digest,state,payload) VALUES($1,$2,$3,$4,$5,'planned',$6) ON CONFLICT(object_key) DO NOTHING RETURNING object_key",
+      "INSERT INTO retrace_archive_objects(session_id,object_key,start_sequence,end_sequence,digest,state,payload) VALUES($1,$2,$3,$4,$5,'planned',$6)",
     )
     |> pog.parameter(pog.text(snapshot.id))
     |> pog.parameter(pog.text(key))
@@ -1421,12 +1492,9 @@ fn reserve_plan(
     |> pog.parameter(pog.int(snapshot.end))
     |> pog.parameter(pog.text(hash))
     |> pog.parameter(pog.text(payload))
-    |> select(decode.field(0, decode.string, decode.success), db),
+    |> run(db),
   )
-  case inserted {
-    [] -> Ok(Skipped)
-    _ -> Ok(Planned(plan))
-  }
+  Ok(Planned(plan))
 }
 
 fn gather_archive(
@@ -1558,20 +1626,20 @@ fn publish_plan(
         case active {
           False -> Ok(False)
           True -> {
-            // Retain every superseded batch or segment key before changing pointers.
+            // List every replaced object before changing pointers. A key without
+            // an upload has no object.
             use _ <- result.try(
               pog.query(
-                "INSERT INTO retrace_archive_objects(object_key,session_id,start_sequence,end_sequence,digest,state) SELECT object_key,session_id,min(start_sequence),max(end_sequence),min(digest),'retired' FROM retrace_chunks WHERE session_id=$1 AND start_sequence>=$2 AND end_sequence<=$3 AND object_key<>$4 GROUP BY object_key,session_id ON CONFLICT(object_key) DO NOTHING",
+                "INSERT INTO retrace_deletion_objects(session_id,object_key) SELECT DISTINCT session_id,object_key FROM retrace_chunks WHERE session_id=$1 AND start_sequence>=$2 AND end_sequence<=$3 AND object_key IN (SELECT object_key FROM retrace_write_attempts WHERE session_id=$1)",
               )
               |> pog.parameter(pog.text(plan.id))
               |> pog.parameter(pog.int(plan.start))
               |> pog.parameter(pog.int(plan.end))
-              |> pog.parameter(pog.text(plan.key))
               |> run(tx),
             )
             use _ <- result.try(
               pog.query(
-                "UPDATE retrace_archive_objects SET state='retired',last_deleted_at=NULL WHERE session_id=$1 AND state='current' AND object_key IN (SELECT object_key FROM retrace_chunks WHERE session_id=$1 AND start_sequence>=$2 AND end_sequence<=$3)",
+                "DELETE FROM retrace_archive_objects WHERE session_id=$1 AND state='current' AND object_key IN (SELECT object_key FROM retrace_chunks WHERE session_id=$1 AND start_sequence>=$2 AND end_sequence<=$3)",
               )
               |> pog.parameter(pog.text(plan.id))
               |> pog.parameter(pog.int(plan.start))
@@ -1601,54 +1669,4 @@ fn publish_plan(
       })
     }
   }
-}
-
-/// Reconcile at most eight retired keys. First cleanup is immediate; the interval
-/// only controls repeat DELETE after successful cleanup, covering ambiguous late
-/// PUT outcomes. The registry remains available to future fencing and erasure.
-pub fn reclaim_next(
-  db: pog.Connection,
-  remove: fn(String) -> Result(Nil, StorageError),
-  interval_seconds: Int,
-) -> Result(Bool, Error) {
-  let decoder = {
-    use id <- decode.field(0, decode.string)
-    use key <- decode.field(1, decode.string)
-    decode.success(#(id, key))
-  }
-  use candidates <- result.try(
-    pog.query(
-      "SELECT session_id,object_key FROM retrace_archive_objects WHERE state='retired' AND (last_deleted_at IS NULL OR last_deleted_at<now()-($1 * interval '1 second')) ORDER BY last_deleted_at NULLS FIRST,created_at LIMIT 8",
-    )
-    |> pog.parameter(pog.int(int.max(interval_seconds, 1)))
-    |> select(decoder, db),
-  )
-  use _ <- result.try(
-    list.try_each(candidates, fn(candidate) {
-      transaction(db, fn(tx) {
-        use _ <- result.try(lock_session(tx, candidate.0))
-        use safe <- result.try(
-          pog.query(
-            "SELECT object_key FROM retrace_archive_objects a WHERE a.object_key=$1 AND a.state='retired' AND NOT EXISTS(SELECT 1 FROM retrace_chunks c WHERE c.object_key=a.object_key)",
-          )
-          |> pog.parameter(pog.text(candidate.1))
-          |> select(decode.field(0, decode.string, decode.success), tx),
-        )
-        case safe {
-          [] -> Ok(Nil)
-          _ -> {
-            use _ <- result.try(
-              remove(candidate.1) |> result.map_error(Storage),
-            )
-            pog.query(
-              "UPDATE retrace_archive_objects SET last_deleted_at=now() WHERE object_key=$1 AND state='retired'",
-            )
-            |> pog.parameter(pog.text(candidate.1))
-            |> run(tx)
-          }
-        }
-      })
-    }),
-  )
-  Ok(candidates != [])
 }

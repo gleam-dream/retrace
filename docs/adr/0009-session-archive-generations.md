@@ -42,3 +42,5 @@ ambiguous late writes but does not prove that an unbounded provider request has
 stopped. No new hidden worker or stronger remote-quiescence promise is introduced.
 
 Superseded in part by [ADR 0019](0019-complete-erasure-only-after-uploads-quiesce.md): publication admits a durable write attempt under the lock but uploads and verifies outside it, and erasure waits for uncertain attempts.
+
+Superseded in part by [ADR 0026](0026-delete-one-object-per-turn-and-compute-the-end.md): a replaced object joins the list of objects to delete, and generations only move planned → current.

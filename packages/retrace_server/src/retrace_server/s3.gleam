@@ -6,9 +6,12 @@ import bucket/create_bucket
 import bucket/delete_object
 import bucket/get_object
 import bucket/put_object
+import gleam/http/response.{type Response}
 import gleam/httpc
 import gleam/result
-import retrace_server.{type ObjectStore, type StorageError, Missing, Unavailable}
+import retrace_server.{
+  type ObjectStore, type StorageError, Missing, Refused, Unavailable,
+}
 
 pub fn store(credentials: bucket.Credentials, name: String) -> ObjectStore {
   retrace_server.ObjectStore(
@@ -20,7 +23,7 @@ pub fn store(credentials: bucket.Credentials, name: String) -> ObjectStore {
       )
       put_object.response(response)
       |> result.replace(Nil)
-      |> result.map_error(fn(_) { Unavailable })
+      |> result.replace_error(failure(response))
     },
     fn(key) {
       use response <- result.try(
@@ -31,10 +34,21 @@ pub fn store(credentials: bucket.Credentials, name: String) -> ObjectStore {
       case get_object.response(response) {
         Ok(get_object.Found(body)) -> Ok(body)
         Ok(get_object.NotFound) -> Error(Missing)
-        Error(_) -> Error(Unavailable)
+        Error(_) -> Error(failure(response))
       }
     },
   )
+}
+
+/// What an answer other than success means. A 4xx answer is a refusal, except a
+/// timeout and a request to slow down, which say nothing final.
+fn failure(response: Response(body)) -> StorageError {
+  case response.status {
+    404 -> Missing
+    408 | 429 -> Unavailable
+    status if status >= 400 && status < 500 -> Refused
+    _ -> Unavailable
+  }
 }
 
 fn send(request) {
@@ -74,6 +88,6 @@ pub fn remove(
   )
   case response.status {
     204 | 404 -> Ok(Nil)
-    _ -> Error(Unavailable)
+    _ -> Error(failure(response))
   }
 }

@@ -2,6 +2,7 @@
 
 import gleam/erlang/process
 import gleam/int
+import gleam/option.{Some}
 import pog
 import retrace
 import retrace/wire
@@ -69,12 +70,41 @@ pub fn pause(entered: process.Subject(process.Subject(Nil))) -> Nil {
   Nil
 }
 
-/// Run erasure passes until the session is erased.
+/// Take steps for the session until it is erased.
 pub fn erase(db: pog.Connection, eraser: server.Eraser, id: String) -> Nil {
-  let assert Ok(state) = server.erase(db, eraser, id)
-  case state {
-    server.Erased -> Nil
-    server.Erasing -> erase(db, eraser, id)
-    server.AwaitingWriters(_) -> panic as "an unproven writer remains"
+  assert steps(db, eraser, id, 200) == server.Erased
+}
+
+/// Take at most `most` steps for a fenced session, and return its state.
+pub fn steps(
+  db: pog.Connection,
+  eraser: server.Eraser,
+  id: String,
+  most: Int,
+) -> server.Erasure {
+  let assert Ok(Some(state)) = server.erase(db, eraser, id)
+  case state, most > 1 {
+    server.Erased, _ | _, False -> state
+    _, True -> steps(db, eraser, id, most - 1)
   }
+}
+
+type Provider
+
+@external(erlang, "quiescence_checks_ffi", "provider")
+fn provider() -> Provider
+
+@external(erlang, "quiescence_checks_ffi", "publish")
+fn publish(provider: Provider, key: String, bytes: BitArray) -> Nil
+
+@external(erlang, "quiescence_checks_ffi", "get")
+fn get(provider: Provider, key: String) -> Result(BitArray, server.StorageError)
+
+/// An object store in memory.
+pub fn memory() -> server.ObjectStore {
+  let provider = provider()
+  server.ObjectStore(fn(key, bytes) { Ok(publish(provider, key, bytes)) }, get(
+    provider,
+    _,
+  ))
 }

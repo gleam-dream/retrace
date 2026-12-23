@@ -32,8 +32,10 @@ packages = [
 ]
 
 [requirements]
+bucket = { version = "== 1.4.0" }
 envoy = { version = ">= 1.2.0 and < 2.0.0" }
 gleam_erlang = { version = ">= 1.0.0 and < 2.0.0" }
+gleam_http = { version = ">= 4.0.0 and < 5.0.0" }
 gleam_stdlib = { version = ">= 1.0.0 and < 2.0.0" }
 pog = { version = "== 4.1.0" }
 retrace = { path = "../.." }

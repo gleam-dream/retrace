@@ -1,0 +1,44 @@
+//// What the S3 adapter makes of each answer. Only a refusal ends an upload, so
+//// an answer that is not final must not count as one.
+
+import bucket
+import gleam/http
+import gleam/int
+import gleam/io
+import gleam/list
+import retrace_server.{type StorageError, Missing, Refused, Unavailable} as _
+import retrace_server/s3
+
+@external(erlang, "s3_checks_ffi", "start")
+fn start() -> Int
+
+pub fn run() -> Nil {
+  let credentials =
+    bucket.credentials("127.0.0.1", "check", "check")
+    |> bucket.with_scheme(http.Http)
+    |> bucket.with_port(start())
+  let store = s3.store(credentials, "checks")
+  let answers: List(#(Int, StorageError)) = [
+    #(400, Refused),
+    #(403, Refused),
+    #(404, Missing),
+    #(408, Unavailable),
+    #(412, Refused),
+    #(429, Unavailable),
+    #(500, Unavailable),
+    #(503, Unavailable),
+  ]
+  list.each(answers, fn(answer) {
+    let #(status, expected) = answer
+    let key = int.to_string(status)
+    assert store.put(key, <<1>>) == Error(expected)
+    assert store.get(key) == Error(expected)
+    assert s3.remove(credentials, "checks", key)
+      == case status {
+        404 -> Ok(Nil)
+        _ -> Error(expected)
+      }
+  })
+  assert s3.remove(credentials, "checks", "204") == Ok(Nil)
+  io.println("PASS S3 refusals, missing objects and answers that are not final")
+}

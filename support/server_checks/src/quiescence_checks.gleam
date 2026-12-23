@@ -84,28 +84,18 @@ pub fn run(db: pog.Connection) -> Nil {
   paused_worker_after_fence(db)
   multiple_attempts_and_keys(db)
   failed_deletion_is_retryable(db)
-  failed_deletion_delays_only_its_session(db)
   idempotent_fence_and_erasure(db)
   rolled_back_fence(db)
   paused_after_admission(db)
   directory_quiescence_follows_returned_failures()
   elapsed_time_is_floored(db)
   legacy_schema_is_refused(db)
-  failed_objects_delay_only_themselves(db)
-  slow_failures_lose_nothing(db)
-  one_pass_is_bounded(db)
-  another_worker_finishes_first(db)
-  new_fences_do_not_starve_a_failed_session(db)
-  every_kind_of_session_gets_its_turn(db)
-  outage_leaves_finished_erasures_finished(db)
-  slow_repeat_leaves_a_newer_finish(db)
   fence_from_an_older_view_loses_no_object(db)
-  key_missing_from_a_finished_erasure_is_found(db)
   accept_from_an_older_view_is_erased(db)
   database_default_isolation_admits_no_late_upload(db)
   restricted_runtime_role(db)
   io.println(
-    "PASS uncertain PUT keeps erasure incomplete until the host proves quiescence, dead and paused workers, multiple attempts and keys, failed deletion that delays only its own object, slow failures that lose nothing, a bounded pass, two workers on one session, a failed session that keeps its turn, finished erasures that an outage or a slow repeat leaves finished, host transactions with an older view, a missing key found again, idempotence, caller rollback, a worker paused after admission, host policy over time since failure, floored elapsed time, refusal of a legacy schema and a restricted runtime role",
+    "PASS uncertain PUT keeps erasure incomplete until the host proves quiescence, dead and paused workers, multiple attempts and keys, host transactions with an older view, idempotence, caller rollback, a worker paused after admission, host policy over time since failure, floored elapsed time, refusal of a legacy schema and a restricted runtime role",
   )
 }
 
@@ -128,19 +118,6 @@ fn admitted(
   #(grant, admit(db, grant, recorder))
 }
 
-/// The old signal a host polled. It means definitive completion only.
-fn reconciled(db: pog.Connection, id: String) -> Bool {
-  let assert Ok(returned) =
-    pog.query(
-      "SELECT reconciled_at IS NOT NULL FROM retrace_tombstones WHERE session_id=$1",
-    )
-    |> pog.parameter(pog.text(id))
-    |> pog.returning(decode.field(0, decode.bool, decode.success))
-    |> pog.execute(db)
-  let assert [flag] = returned.rows
-  flag
-}
-
 fn attempts(db: pog.Connection, id: String) -> List(server.WriteAttempt) {
   let assert Ok(found) = server.write_attempts(db, id, 100)
   found
@@ -158,15 +135,13 @@ fn regression(db: pog.Connection) -> Nil {
   let assert [server.WriteAttempt(state: server.Failed, ..)] =
     attempts(db, session.id)
   let assert Ok(_) = server.fence(db, session.id)
-  let assert Ok(server.AwaitingWriters(1)) =
-    server.erase(db, unproven(provider), session.id)
-  assert !reconciled(db, session.id)
+  assert opened.steps(db, unproven(provider), session.id, 5)
+    == server.AwaitingWriters(1)
   assert publish_pending(provider) == 1
   assert list.length(objects(provider)) == 1
   // The late PUT landed after that DELETE, and erasure is still not complete.
-  let assert Ok(server.AwaitingWriters(1)) =
-    server.erase(db, unproven(provider), session.id)
-  assert !reconciled(db, session.id)
+  assert opened.steps(db, unproven(provider), session.id, 5)
+    == server.AwaitingWriters(1)
   assert list.length(objects(provider)) == 1
   let assert Ok(Some(server.AwaitingWriters(1))) =
     server.erasure_status(db, session.id)
@@ -174,7 +149,6 @@ fn regression(db: pog.Connection) -> Nil {
   // deletes the late object.
   opened.erase(db, proven(provider), session.id)
   assert objects(provider) == []
-  assert reconciled(db, session.id)
   let assert [
     server.WriteAttempt(
       state: server.Quiesced,
@@ -201,10 +175,9 @@ fn normal_completion(db: pog.Connection) -> Nil {
       process.send(asked, attempt)
       server.MayPublish
     })
-  let assert Ok(server.Erased) = server.erase(db, eraser, session.id)
+  opened.erase(db, eraser, session.id)
   let assert Error(Nil) = process.receive(asked, 0)
   assert objects(provider) == []
-  assert reconciled(db, session.id)
   Nil
 }
 
@@ -237,11 +210,11 @@ fn worker_dies_after_dispatch(db: pog.Connection) -> Nil {
   let assert [server.WriteAttempt(state: server.InFlight, ..)] =
     attempts(db, session.id)
   let assert Ok(_) = server.fence(db, session.id)
-  let assert Ok(server.AwaitingWriters(1)) =
-    server.erase(db, unproven(provider), session.id)
+  assert opened.steps(db, unproven(provider), session.id, 5)
+    == server.AwaitingWriters(1)
   assert publish_pending(provider) == 1
-  let assert Ok(server.AwaitingWriters(1)) =
-    server.erase(db, unproven(provider), session.id)
+  assert opened.steps(db, unproven(provider), session.id, 5)
+    == server.AwaitingWriters(1)
   opened.erase(db, proven(provider), session.id)
   assert objects(provider) == []
   Nil
@@ -310,8 +283,8 @@ fn multiple_attempts_and_keys(db: pog.Connection) -> Nil {
     server.archive_segment_next(db, uncertain(provider), 0)
   assert list.length(objects(provider)) == 2
   let assert Ok(_) = server.fence(db, session.id)
-  let assert Ok(server.AwaitingWriters(2)) =
-    server.erase(db, unproven(provider), session.id)
+  assert opened.steps(db, unproven(provider), session.id, 5)
+    == server.AwaitingWriters(2)
   // Only the planned key is held back: both published generations are gone.
   assert objects(provider) == []
   assert publish_pending(provider) == 2
@@ -327,8 +300,8 @@ fn multiple_attempts_and_keys(db: pog.Connection) -> Nil {
         False -> server.MayPublish
       }
     })
-  let assert Ok(server.AwaitingWriters(1)) =
-    server.erase(db, oldest_only, session.id)
+  assert opened.steps(db, oldest_only, session.id, 5)
+    == server.AwaitingWriters(1)
   assert list.length(objects(provider)) == 1
   opened.erase(db, proven(provider), session.id)
   assert objects(provider) == []
@@ -344,49 +317,12 @@ fn failed_deletion_is_retryable(db: pog.Connection) -> Nil {
     server.Eraser(fn(_) { Error(server.Unavailable) }, fn(_) {
       server.MayPublish
     })
-  let assert Error(server.Storage(server.Unavailable)) =
+  let assert Ok(Some(server.Erasing)) = server.erase(db, failing, session.id)
+  let assert Error(server.StoreUnanswered(..)) =
     server.erase(db, failing, session.id)
-  assert !reconciled(db, session.id)
   let assert Ok(Some(server.Erasing)) = server.erasure_status(db, session.id)
   assert list.length(objects(provider)) == 1
   opened.erase(db, unproven(provider), session.id)
-  assert objects(provider) == []
-  Nil
-}
-
-// One object that cannot be deleted must not keep other recordings from being
-// erased: a pass that fails still gives up its turn.
-fn failed_deletion_delays_only_its_session(db: pog.Connection) -> Nil {
-  let provider = provider()
-  let fenced = fn(label) {
-    let #(wire.Grant(session:, ..), _) = admitted(db, label)
-    let assert Ok(True) =
-      server.archive_segment_next(db, accepting(provider), 0)
-    let assert Ok(_) = server.fence(db, session.id)
-    session.id
-  }
-  let undeletable = fenced("undeletable")
-  let healthy = [fenced("healthy"), fenced("healthy")]
-  let refusing =
-    server.Eraser(
-      fn(key) {
-        case string.contains(key, undeletable) {
-          True -> Error(server.Unavailable)
-          False -> remove(provider, key)
-        }
-      },
-      fn(_) { server.MayPublish },
-    )
-  // Earlier checks leave fenced sessions behind, so allow each of them a turn.
-  let results =
-    list.map(list.repeat(Nil, 20), fn(_) {
-      server.erase_next(db, refusing, 3600)
-    })
-  assert list.contains(results, Error(server.Storage(server.Unavailable)))
-  assert list.map(healthy, server.erasure_status(db, _))
-    == [Ok(Some(server.Erased)), Ok(Some(server.Erased))]
-  let assert Ok(Some(server.Erasing)) = server.erasure_status(db, undeletable)
-  opened.erase(db, unproven(provider), undeletable)
   assert objects(provider) == []
   Nil
 }
@@ -399,10 +335,10 @@ fn idempotent_fence_and_erasure(db: pog.Connection) -> Nil {
   let assert Ok(_) = server.fence(db, session.id)
   opened.erase(db, unproven(provider), session.id)
   let assert Ok(_) = server.fence(db, session.id)
-  let assert Ok(server.Erased) =
-    server.erase(db, unproven(provider), session.id)
-  let assert Ok(server.Erased) =
-    server.erase(db, unproven(provider), session.id)
+  assert server.erase(db, unproven(provider), session.id)
+    == Ok(Some(server.Erased))
+  assert server.erase(db, unproven(provider), session.id)
+    == Ok(Some(server.Erased))
   let assert Ok(Some(server.Erased)) = server.erasure_status(db, session.id)
   assert list.length(attempts(db, session.id)) == 1
   let assert Ok(False) = server.archive_segment_next(db, accepting(provider), 0)
@@ -469,8 +405,7 @@ fn paused_after_admission(db: pog.Connection) -> Nil {
       }
     })
   }
-  let assert Ok(server.AwaitingWriters(1)) =
-    server.erase(db, recipe(0), session.id)
+  assert opened.steps(db, recipe(0), session.id, 5) == server.AwaitingWriters(1)
   // The worker resumes after the fence and sends the PUT it had admitted.
   process.send(release, Nil)
   let assert Ok(Error(server.Storage(server.Unavailable))) =
@@ -489,8 +424,8 @@ fn paused_after_admission(db: pog.Connection) -> Nil {
   assert publish_pending(provider) == 1
   // A 900 second provider bound has not elapsed since the failure, though
   // far more than 900 seconds have passed since admission.
-  let assert Ok(server.AwaitingWriters(1)) =
-    server.erase(db, recipe(900), session.id)
+  assert opened.steps(db, recipe(900), session.id, 5)
+    == server.AwaitingWriters(1)
   assert list.length(objects(provider)) == 1
   opened.erase(db, recipe(0), session.id)
   assert objects(provider) == []
@@ -571,301 +506,6 @@ fn legacy_schema_is_refused(db: pog.Connection) -> Nil {
   Nil
 }
 
-// A fenced session whose chunks list this many object keys.
-fn fenced_with(db: pog.Connection, label: String, objects: Int) -> String {
-  let grant = opened.grant(db, label)
-  let assert Ok(#(recorder, _)) = retrace.start(wire.origin(grant.session), "0")
-  let _ = opened.append(db, grant, recorder, objects, 1, "1")
-  let assert Ok(_) = server.fence(db, grant.session.id)
-  grant.session.id
-}
-
-fn deleted_keys(db: pog.Connection, id: String) -> List(String) {
-  let assert Ok(returned) =
-    pog.query(
-      "SELECT object_key FROM retrace_deletion_objects WHERE session_id=$1 AND deleted_at IS NOT NULL",
-    )
-    |> pog.parameter(pog.text(id))
-    |> pog.returning(decode.field(0, decode.string, decode.success))
-    |> pog.execute(db)
-  returned.rows
-}
-
-// More undeletable objects than one pass takes, and an upload of unknown
-// outcome: every other object still goes, and the host's proof is kept.
-fn failed_objects_delay_only_themselves(db: pog.Connection) -> Nil {
-  let provider = provider()
-  let #(wire.Grant(session:, ..), _) = admitted(db, "uncertain-upload")
-  let assert Error(server.Storage(server.Unavailable)) =
-    server.archive_segment_next(db, uncertain(provider), 0)
-  let assert Ok(_) = server.fence(db, session.id)
-  let refusing =
-    server.Eraser(
-      fn(_) { Error(server.Unavailable) },
-      proven(provider).quiesced,
-    )
-  let assert Error(server.Storage(server.Unavailable)) =
-    server.erase(db, refusing, session.id)
-  let assert [server.WriteAttempt(state: server.Quiesced, ..)] =
-    attempts(db, session.id)
-  opened.erase(db, proven(provider), session.id)
-
-  let id = fenced_with(db, "undeletable-objects", 20)
-  let assert Ok(keys) =
-    pog.query(
-      "SELECT object_key FROM retrace_chunks WHERE session_id=$1 ORDER BY object_key",
-    )
-    |> pog.parameter(pog.text(id))
-    |> pog.returning(decode.field(0, decode.string, decode.success))
-    |> pog.execute(db)
-  let bad = list.take(keys.rows, 9)
-  let eraser =
-    server.Eraser(
-      fn(key) {
-        case list.contains(bad, key) {
-          True -> Error(server.Unavailable)
-          False -> Ok(Nil)
-        }
-      },
-      fn(_) { server.MayPublish },
-    )
-  list.each(list.repeat(Nil, 60), fn(_) { server.erase(db, eraser, id) })
-  assert list.sort(deleted_keys(db, id), string.compare)
-    == list.drop(keys.rows, 9)
-  opened.erase(db, unproven(provider), id)
-}
-
-// The database pool drops a connection held for 5 seconds, which is also how
-// long the S3 adapter waits. A slow host and a slow failed delete must lose
-// neither the host's proof nor any deletion that worked.
-fn slow_failures_lose_nothing(db: pog.Connection) -> Nil {
-  let provider = provider()
-  let grant = opened.grant(db, "slow-failure")
-  let assert Ok(#(recorder, _)) = retrace.start(wire.origin(grant.session), "0")
-  let _ = opened.append(db, grant, recorder, 5, 1, "1")
-  let id = grant.session.id
-  let assert Error(server.Storage(server.Unavailable)) =
-    server.archive_segment_next(db, uncertain(provider), 0)
-  let assert Ok(_) = server.fence(db, id)
-  let removed = process.new_subject()
-  let eraser =
-    server.Eraser(
-      fn(key) {
-        case string.contains(key, "/segments/") {
-          True -> {
-            process.sleep(5200)
-            Error(server.Unavailable)
-          }
-          False -> {
-            process.send(removed, key)
-            Ok(Nil)
-          }
-        }
-      },
-      fn(_) {
-        process.sleep(5200)
-        server.Quiescent("check: provider confirmed")
-      },
-    )
-  assert server.erase(db, eraser, id)
-    == Error(server.Storage(server.Unavailable))
-  let assert [server.WriteAttempt(state: server.Quiesced, ..)] =
-    attempts(db, id)
-  assert list.sort(deleted_keys(db, id), string.compare)
-    == list.sort(received(removed, []), string.compare)
-  opened.erase(db, proven(provider), id)
-}
-
-fn received(subject: process.Subject(a), found: List(a)) -> List(a) {
-  case process.receive(subject, 0) {
-    Ok(value) -> received(subject, [value, ..found])
-    Error(_) -> found
-  }
-}
-
-// A pass tries at most eight keys, starts no delete after 5 seconds, and
-// returns the first of its errors.
-fn one_pass_is_bounded(db: pog.Connection) -> Nil {
-  let id = fenced_with(db, "bounded-pass", 12)
-  let tried = process.new_subject()
-  let failing = fn(wait) {
-    server.Eraser(
-      fn(key) {
-        process.sleep(wait)
-        process.send(tried, key)
-        Error(server.InvalidObject)
-      },
-      fn(_) { server.MayPublish },
-    )
-  }
-  let assert Error(_) = server.erase(db, failing(0), id)
-  assert list.length(received(tried, [])) == 8
-  let assert Error(_) = server.erase(db, failing(5200), id)
-  assert list.length(received(tried, [])) == 1
-
-  let errors = process.new_subject()
-  process.send(errors, server.Missing)
-  let distinct =
-    server.Eraser(
-      fn(_) {
-        Error(process.receive(errors, 0) |> result.unwrap(server.Unavailable))
-      },
-      fn(_) { server.MayPublish },
-    )
-  assert server.erase(db, distinct, id) == Error(server.Storage(server.Missing))
-  opened.erase(db, unproven(provider()), id)
-}
-
-// While one worker waits for its delete, another finishes the whole session.
-// The first worker's late result changes nothing, whether it worked or failed.
-fn another_worker_finishes_first(db: pog.Connection) -> Nil {
-  let other = unproven(provider())
-  list.each([Ok(Nil), Error(server.Unavailable)], fn(late) {
-    let id = fenced_with(db, "two-workers", 3)
-    let eraser =
-      server.Eraser(
-        fn(_) {
-          assert server.erase(db, other, id) == Ok(server.Erased)
-          late
-        },
-        fn(_) { server.MayPublish },
-      )
-    assert server.erase(db, eraser, id)
-      == late
-      |> result.map_error(server.Storage)
-      |> result.replace(server.Erased)
-    assert server.erasure_status(db, id) == Ok(Some(server.Erased))
-  })
-}
-
-fn new_fences_do_not_starve_a_failed_session(db: pog.Connection) -> Nil {
-  let id = fenced_with(db, "failed-session", 1)
-  let turns = process.new_subject()
-  let eraser =
-    server.Eraser(
-      fn(key) {
-        case string.contains(key, id) {
-          True -> {
-            process.send(turns, Nil)
-            Error(server.Unavailable)
-          }
-          False -> Ok(Nil)
-        }
-      },
-      fn(_) { server.MayPublish },
-    )
-  let assert Error(_) = server.erase(db, eraser, id)
-  let assert Ok(Nil) = process.receive(turns, 0)
-  list.each(list.repeat(Nil, 30), fn(_) {
-    let _ = fenced_with(db, "new-request", 1)
-    let _ = server.erase_next(db, eraser, 3600)
-    time_passes(db, 10)
-  })
-  assert process.receive(turns, 0) == Ok(Nil)
-  assert process.receive(turns, 0) == Ok(Nil)
-  opened.erase(db, unproven(provider()), id)
-}
-
-fn time_passes(db: pog.Connection, seconds: Int) -> Nil {
-  let assert Ok(_) =
-    pog.query(
-      "UPDATE retrace_tombstones SET fenced_at=fenced_at-($1*interval '1 second'),checked_at=checked_at-($1*interval '1 second'),reconciled_at=reconciled_at-($1*interval '1 second')",
-    )
-    |> pog.parameter(pog.int(seconds))
-    |> pog.execute(db)
-  Nil
-}
-
-// Sessions that cannot finish and finished ones that are due for a repeat both
-// get turns, however often the host calls.
-fn every_kind_of_session_gets_its_turn(db: pog.Connection) -> Nil {
-  let eraser = unproven(provider())
-  list.each([0, 10, 60, 300], fn(seconds_between_calls) {
-    let finished =
-      list.map([1, 2, 3], fn(_) {
-        let id = fenced_with(db, "due-for-repeat", 1)
-        opened.erase(db, eraser, id)
-        id
-      })
-    let stuck =
-      list.map([1, 2, 3, 4, 5, 6], fn(_) {
-        let #(wire.Grant(session:, ..), _) = admitted(db, "cannot-finish")
-        let assert Error(_) =
-          server.archive_segment_next(db, uncertain(provider()), 0)
-        let assert Ok(_) = server.fence(db, session.id)
-        session.id
-      })
-    time_passes(db, 7200)
-    // Earlier checks leave finished sessions behind, and each takes a turn.
-    let turns =
-      list.map(list.repeat(Nil, 500), fn(_) {
-        let assert Ok(Some(#(id, _))) = server.erase_next(db, eraser, 3600)
-        time_passes(db, seconds_between_calls)
-        id
-      })
-    assert list.all(finished, list.contains(turns, _))
-    assert list.all(stuck, list.contains(turns, _))
-    list.each(stuck, opened.erase(db, proven(provider()), _))
-  })
-}
-
-// The repeat deletes of a finished session fail during an outage. That must not
-// reopen the deletion request.
-fn outage_leaves_finished_erasures_finished(db: pog.Connection) -> Nil {
-  let id = fenced_with(db, "finished", 3)
-  opened.erase(db, unproven(provider()), id)
-  let down =
-    server.Eraser(fn(_) { Error(server.Unavailable) }, fn(_) {
-      server.MayPublish
-    })
-  let assert Error(server.Storage(server.Unavailable)) =
-    server.erase(db, down, id)
-  assert server.erasure_status(db, id) == Ok(Some(server.Erased))
-
-  // Repeating until Erased deletes every object again, over several passes.
-  let id = fenced_with(db, "repeated", 10)
-  opened.erase(db, unproven(provider()), id)
-  let again = process.new_subject()
-  let repeating =
-    server.Eraser(
-      fn(key) {
-        process.send(again, key)
-        Ok(Nil)
-      },
-      fn(_) { server.MayPublish },
-    )
-  assert server.erase(db, repeating, id) == Ok(server.Erasing)
-  opened.erase(db, repeating, id)
-  assert list.length(list.unique(received(again, []))) == 10
-  assert server.erase(db, repeating, "never-fenced") == Error(server.Conflict)
-}
-
-// A slow repeat that ends after another repeat finished must not reopen the
-// session, also with more objects than one pass takes.
-fn slow_repeat_leaves_a_newer_finish(db: pog.Connection) -> Nil {
-  let id = fenced_with(db, "slow-repeat", 10)
-  let quick = unproven(provider())
-  opened.erase(db, quick, id)
-  let first = process.new_subject()
-  process.send(first, Nil)
-  let slow =
-    server.Eraser(
-      fn(_) {
-        case process.receive(first, 0) {
-          Ok(_) -> {
-            assert server.erase(db, quick, id) == Ok(server.Erasing)
-            opened.erase(db, quick, id)
-          }
-          Error(_) -> Nil
-        }
-        Ok(Nil)
-      },
-      fn(_) { server.MayPublish },
-    )
-  assert server.erase(db, slow, id) == Ok(server.Erased)
-  assert server.erasure_status(db, id) == Ok(Some(server.Erased))
-}
-
 /// Run a host transaction whose view of the database is older than `meanwhile`.
 fn with_older_view(
   db: pog.Connection,
@@ -909,30 +549,6 @@ fn fence_from_an_older_view_loses_no_object(db: pog.Connection) -> Nil {
   })
 }
 
-// An earlier version could finish an erasure without listing every key. The
-// next repeat finds the key through its upload, and says that it is not done.
-fn key_missing_from_a_finished_erasure_is_found(db: pog.Connection) -> Nil {
-  let provider = provider()
-  let #(wire.Grant(session:, ..), _) = admitted(db, "missing-key")
-  let assert Ok(True) = server.archive_segment_next(db, accepting(provider), 0)
-  let assert [key] = objects(provider)
-  let assert Ok(_) = server.fence(db, session.id)
-  opened.erase(db, unproven(provider), session.id)
-  publish(provider, key, <<>>)
-  let assert Ok(_) =
-    pog.query("DELETE FROM retrace_deletion_objects WHERE object_key=$1")
-    |> pog.parameter(pog.text(key))
-    |> pog.execute(db)
-  let down =
-    server.Eraser(fn(_) { Error(server.Unavailable) }, fn(_) {
-      server.MayPublish
-    })
-  let assert Error(_) = server.erase(db, down, session.id)
-  assert server.erasure_status(db, session.id) == Ok(Some(server.Erasing))
-  opened.erase(db, unproven(provider), session.id)
-  assert objects(provider) == []
-}
-
 // A host transaction with an older view does not see the fence, so its batch is
 // accepted as if it came before. The erasure waits for it and removes it too.
 fn accept_from_an_older_view_is_erased(db: pog.Connection) -> Nil {
@@ -960,7 +576,7 @@ fn accept_from_an_older_view_is_erased(db: pog.Connection) -> Nil {
       wait_for_lock_waiter(db, 300)
     },
   )
-  assert process.receive(finished, 3000) == Ok(Ok(server.Erased))
+  assert process.receive(finished, 3000) == Ok(Ok(Some(server.Erased)))
   let assert Ok(chunks) =
     pog.query("SELECT 1 FROM retrace_chunks WHERE session_id=$1")
     |> pog.parameter(pog.text(id))

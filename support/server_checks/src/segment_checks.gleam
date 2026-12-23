@@ -3,6 +3,7 @@
 import gleam/erlang/process
 import gleam/io
 import gleam/list
+import gleam/option.{None, Some}
 import gleam/string
 import opened
 import pog
@@ -101,11 +102,12 @@ fn drain(db: pog.Connection, store: server.ObjectStore) -> Nil {
 }
 
 fn reclaim(db: pog.Connection, root: String) -> Nil {
-  let assert Ok(work) =
-    server.reclaim_next(db, fn(key) { directory.remove(root, key) }, 86_400)
-  case work {
-    True -> reclaim(db, root)
-    False -> Nil
+  case server.delete_next(db, eraser(root), 86_400) {
+    Ok(None) -> Nil
+    turn -> {
+      let assert Ok(Some(_)) = turn
+      reclaim(db, root)
+    }
   }
 }
 
@@ -216,8 +218,8 @@ fn concurrent_publication(
   // The fence does not wait for the remote call; erasure waits for its attempt.
   let assert Ok(_) = server.fence(db, session.id)
   let assert Error(server.Deleted) = server.read(db, store, session.id, 0)
-  let assert Ok(server.AwaitingWriters(1)) =
-    server.erase(db, eraser(root), session.id)
+  assert opened.steps(db, eraser(root), session.id, 5)
+    == server.AwaitingWriters(1)
   process.send(release, Nil)
   let assert Ok(Error(server.Deleted)) = process.receive(completed, 3000)
   let old_keys = keys(root, session.id)
@@ -226,7 +228,8 @@ fn concurrent_publication(
   // Retained deletion inventory removes a late ambiguous generation PUT again.
   let assert Ok(key) = list.first(old_keys)
   let assert Ok(_) = store.put(key, <<1>>)
-  opened.erase(db, eraser(root), session.id)
+  let assert Ok(_) = server.fence(db, session.id)
+  reclaim(db, root)
   assert keys(root, session.id) == []
   Nil
 }

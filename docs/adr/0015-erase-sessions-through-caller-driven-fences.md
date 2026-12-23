@@ -26,3 +26,5 @@ does not establish removal from them. Every worker is upgraded before retention
 is enabled, since older workers ignore the fence.
 
 Extended by [ADR 0019](0019-complete-erasure-only-after-uploads-quiesce.md): erasure completes only after every admitted upload is quiescent.
+
+Superseded in part by [ADR 0026](0026-delete-one-object-per-turn-and-compute-the-end.md): recording rows go before the objects, and each turn handles one object.

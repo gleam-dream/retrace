@@ -23,3 +23,5 @@ When a worker dies between a deletion and its mark, the key is deleted again. Tw
 Calls of `quiesced` and `remove` for one session can overlap, so the host's functions must allow it.
 
 `quiesced` may now take time, but a pass calls it for each open attempt in turn.
+
+Superseded in part by [ADR 0026](0026-delete-one-object-per-turn-and-compute-the-end.md): a turn handles one object, and no step completes a session.

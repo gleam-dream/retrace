@@ -292,14 +292,50 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   return `CorruptArchive`, as for other damage, and the collector answers `503` instead of `400`.
   `InvalidBatch` only describes what a caller sent. A host that handles it when reading should
   handle `CorruptArchive` instead.
-- **Stop every older worker before the first new fence.** A fence no longer lists the object keys;
-  each erasure pass does. A worker of 0.2.0 or earlier would find no key for such a session and
-  report `Erased` without deleting its objects. If that happened, a repeat by a new worker finds them
-  through their upload records and reports `Erasing` until they are gone. `migrate` is not needed.
-- **`quiesced` can run twice at the same time for one session.** Erasure used to call it under the
-  session lock. Now it holds no lock, so two workers that erase the same session can both ask. If
-  your function relied on one call at a time, for example to write its own record, make it safe to
-  repeat and to overlap. `remove` can overlap in the same way.
+- **Stop every process of an older version, then run `migrate`.** It upgrades a database from 0.1 or 0.2
+  in one statement. An older worker that still runs would store replaced keys where nobody looks any
+  more. Going back to 0.2.0 afterwards is not possible: its `migrate` refuses the new schema.
+- **`delete_next` replaces `erase_next` and `reclaim_next`.** Call it again while it returns work. Each
+  call now handles one object, not up to eight, so a loop that calls it once a second can fall behind.
+
+  ```gleam
+  // Before: two loops, each with its own meaning of the result
+  retrace_server.erase_next(db, eraser, interval)
+  retrace_server.reclaim_next(db, remove, interval)
+
+  // After: one loop
+  case retrace_server.delete_next(db, eraser, interval) {
+    Ok(Some(_)) -> work_again()
+    Ok(None) | Error(_) -> wait()
+  }
+  ```
+
+- **Ask `erasure_status` whether a request is done**, after `fence` and later for each request that is
+  still open. The result of a turn is lost when your process stops before it reads it.
+- **`erase` returns `Ok(None)` for a session that is not fenced**, not `Error(Conflict)`, and otherwise
+  `Ok(Some(erasure))`. It takes one step. The recording rows go before the objects, so the first
+  results are `Erasing` or `AwaitingWriters`. Its errors, and those of `delete_next`, are a
+  `WorkerError`.
+- **The column `retrace_tombstones.reconciled_at` is gone.** A query of your own that reads it fails,
+  **and a metric that counts by it must change.** No compiler reports this. Count what is left instead:
+
+  ```sql
+  -- Before: SELECT count(*) FROM retrace_tombstones WHERE reconciled_at IS NULL
+  SELECT count(*) FROM retrace_tombstones t
+  WHERE EXISTS (SELECT 1 FROM retrace_sessions s WHERE s.id=t.session_id)
+     OR EXISTS (SELECT 1 FROM retrace_deletion_objects d
+                WHERE d.session_id=t.session_id AND d.deleted_at IS NULL);
+  ```
+
+  `checked_at`, `retrace_archive_objects.last_deleted_at` and its state `retired` are gone too.
+
+- **`StorageError` has a new value, `Refused`.** Add it to every `case`. A store of your own returns it
+  only when the provider answered that it did nothing, never for a timeout, because it ends the upload.
+  The S3 adapter returns it for 4xx answers except 404, 408 and 429.
+- **`quiesced` and `remove` can run twice at the same time for one object.** Erasure used to call them
+  under the session lock. Now it holds no lock, so two workers can both call them. If your function
+  relied on one call at a time, for example to write its own record, make it safe to repeat and to
+  overlap.
 
 ## Core (`retrace`)
 

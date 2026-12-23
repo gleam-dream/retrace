@@ -1,0 +1,39 @@
+# Delete one object per turn and compute the end
+
+<a id="adr-0026"></a>
+
+Recorded on 2026-12-23. The behavior is exercised by `support/server_checks` (`deletion_checks`, `quiescence_checks`) through `dev/server-check.sh`. It supersedes the clearing order of [ADR 0015](0015-erase-sessions-through-caller-driven-fences.md), the pass of eight keys in [ADR 0024](0024-erase-without-holding-the-lock-across-remote-calls.md), the listing at each pass in [ADR 0025](0025-list-object-keys-after-the-fence-commits.md), and the statement in [ADR 0019](0019-complete-erasure-only-after-uploads-quiesce.md) that every failed upload stays open.
+
+## Decision
+
+One turn of `delete_next` does one bounded thing: it removes some recording rows of a fenced session, or tries one object. Its result names the session, the object and what happened. An error means only that the store or the database did not answer.
+
+Replaced objects of live recordings and objects of fenced sessions are in one list, with one time each at which the object is due.
+
+Whether a session is erased is not stored. It is erased when it is fenced, its session row is gone and every listed object has been deleted once. The step that removes the session row also lists every key that has an upload, in the same transaction.
+
+Rows go before the session's objects, at most 500 batches and 16 MiB per turn.
+
+An upload that the store refused is over. The host is not asked about it.
+
+`migrate` recognizes its schema by a version in `retrace_schema`, and an upgrade is one statement that ends by writing it.
+
+## Rationale
+
+A call that picks an item and reports about the call cannot say which item failed. So each queue needed its own order, its own rule for retries and a rule for the caller to remember.
+
+A stored flag for "finished" has to be set by one particular step. That step can be missed, can race with another and can be undone. Each fact behind the question is final by itself: a fence is permanent, a listed key gets no new upload, and `deleted_at` is set once. So the answer computed from them is final too.
+
+Rows depend on no object store, so they need not wait for one. One transaction for all rows does not fit: a recording of about 1 GB took 8 to 25 seconds, and the pool drops a connection after five.
+
+An object that could not be deleted is due again after as long as it has been listed, between a minute and an hour. Because first deletes and row steps go in the order in which they are due, neither failing objects nor new requests can hold back the other.
+
+## Consequences
+
+A worker calls `delete_next` again while it returns a result. A worker that calls it once per second falls behind when more than one object per second is replaced.
+
+A host asks `erasure_status` whether a request is done. The result of a turn is lost when the host stops before it reads it.
+
+A successful upload under a key without an upload record would be missed. Every upload has one since 0.1.0, and `migrate` refuses older databases.
+
+An older worker would store replaced keys where nobody looks any more, so all of them stop before `migrate`.

@@ -2,6 +2,7 @@
 
 import concurrent_read_checks
 import damaged_batch_checks
+import deletion_checks
 import envoy
 import gleam/erlang/process
 import gleam/io
@@ -15,6 +16,7 @@ import retrace
 import retrace/wire
 import retrace_server as server
 import retrace_server/directory
+import s3_checks
 import segment_checks
 
 pub fn main() {
@@ -57,7 +59,7 @@ pub fn main() {
   let assert Ok(1) = server.accept(db, upload(batch))
   let remove = fn(key) { directory.remove(root, key) }
   let eraser = server.Eraser(remove, fn(_) { server.MayPublish })
-  let assert Error(server.Conflict) = server.erase(db, eraser, session.id)
+  let assert Ok(None) = server.erase(db, eraser, session.id)
   let assert Ok(_) = server.fence(db, session.id)
   let assert Error(server.Deleted) = server.accept(db, upload(batch))
   let assert Error(server.Deleted) = server.read(db, store, session.id, 0)
@@ -66,10 +68,7 @@ pub fn main() {
   // The first put failed without proof, so erasure waits for that attempt.
   let assert Ok(Some(server.AwaitingWriters(1))) =
     server.erasure_status(db, session.id)
-  let assert Ok(server.AwaitingWriters(1)) =
-    server.erase(db, eraser, session.id)
-  let assert Ok(Some(#(_, server.AwaitingWriters(1)))) =
-    server.erase_next(db, eraser, 3600)
+  assert opened.steps(db, eraser, session.id, 3) == server.AwaitingWriters(1)
   let assert Ok(all) = server.write_attempts(db, session.id, 10)
   let assert [attempt] =
     list.filter(all, fn(found) { found.state != server.Completed })
@@ -77,13 +76,13 @@ pub fn main() {
   assert attempt.state == server.Failed
   // The directory adapter proves a returned failure quiescent.
   let proving = server.Eraser(remove, directory.quiesced)
-  let assert Error(server.Storage(server.Unavailable)) =
+  let assert Error(server.StoreUnanswered(..)) =
     server.erase(
       db,
       server.Eraser(fn(_) { Error(server.Unavailable) }, directory.quiesced),
       session.id,
     )
-  let assert Ok(server.Erased) = server.erase(db, proving, session.id)
+  opened.erase(db, proving, session.id)
   let assert Error(server.Missing) = store.get(opened.key(session, "0"))
   // Simulate an uncertain late PUT after the first cleanup. Retained keys permit
   // reconciliation even though the recording rows have already been erased.
@@ -91,11 +90,9 @@ pub fn main() {
   let assert Ok(_) = server.erase(db, eraser, session.id)
   let assert Error(server.Missing) = store.get(opened.key(session, "0"))
   let assert Ok(_) = server.fence(db, "never-admitted")
-  let assert Ok(Some(#("never-admitted", server.Erased))) =
-    server.erase_next(db, eraser, 3600)
-  let assert Ok(None) = server.erase_next(db, eraser, 3600)
+  assert server.erasure_status(db, "never-admitted") == Ok(Some(server.Erased))
+  assert server.delete_next(db, eraser, 3600) == Ok(None)
   concurrent_read_checks.run(db, store)
-  bounded_check(db, remove)
   race_check(db, store, remove)
   let unadmitted = sample(db)
   let assert Ok(_) = server.fence(db, unadmitted.batch.session.id)
@@ -109,10 +106,12 @@ pub fn main() {
   let assert Ok([]) = server.read(db, store, rolled_back.batch.session.id, 0)
   segment_checks.run(db, store, root)
   quiescence_checks.run(db)
+  deletion_checks.run(db)
   identity_checks.run(db)
   damaged_batch_checks.run(db)
+  s3_checks.run()
   io.println(
-    "PASS single writer per issued session, archival failure/recovery, integrity, bounded erasure, deletion retry, active archive fence, pre-admission fence, late PUT reconciliation and caller transaction rollback",
+    "PASS single writer per issued session, archival failure/recovery, integrity, deletion retry, active archive fence, pre-admission fence, late PUT reconciliation and caller transaction rollback",
   )
 }
 
@@ -150,36 +149,13 @@ fn race_check(
   let assert Ok(release) = process.receive(entered, 3000)
   // The fence does not wait for the remote call. Erasure waits for its attempt.
   let assert Ok(_) = server.fence(db, batch.session.id)
-  let assert Ok(server.AwaitingWriters(1)) =
-    server.erase(
-      db,
-      server.Eraser(remove, fn(_) { server.MayPublish }),
-      batch.session.id,
-    )
+  let eraser = server.Eraser(remove, fn(_) { server.MayPublish })
+  assert opened.steps(db, eraser, batch.session.id, 3)
+    == server.AwaitingWriters(1)
   process.send(release, Nil)
   let assert Ok(Error(server.Deleted)) = process.receive(archived, 3000)
-  let assert Ok(server.Erased) =
-    server.erase(
-      db,
-      server.Eraser(remove, fn(_) { server.MayPublish }),
-      batch.session.id,
-    )
+  opened.erase(db, eraser, batch.session.id)
   let assert Error(server.Missing) = store.get(opened.key(batch.session, "0"))
   let assert Error(server.Deleted) = server.accept(db, upload)
-  Nil
-}
-
-fn bounded_check(
-  db: pog.Connection,
-  remove: fn(String) -> Result(Nil, server.StorageError),
-) -> Nil {
-  let grant = opened.grant(db, "example")
-  let session = grant.session
-  let assert Ok(#(recorder, _)) = retrace.start(wire.origin(session), "0")
-  let _ = opened.append(db, grant, recorder, 9, 1, "1")
-  let assert Ok(_) = server.fence(db, session.id)
-  let eraser = server.Eraser(remove, fn(_) { server.MayPublish })
-  let assert Ok(server.Erasing) = server.erase(db, eraser, session.id)
-  let assert Ok(server.Erased) = server.erase(db, eraser, session.id)
   Nil
 }
