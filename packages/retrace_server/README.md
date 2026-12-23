@@ -86,7 +86,8 @@ clock alone supplies either. Retrace ships no S3 policy: its five-second
 timeout abandons the wait, not the request. `directory.quiesced` proves a `Failed` local put, whose write
 finishes inside the calling process, and leaves an `InFlight` one unproven.
 
-`erase_next` takes the session that waited longest. When its pass fails, for example because one object cannot
+`erase_next` takes the unfinished session that waited longest, and repeats finished ones when no other is due. An
+unfinished session goes first at most once a minute, so one that cannot finish leaves the others a turn. When its pass fails, for example because one object cannot
 be deleted, the other objects of the pass stay deleted, the call returns the error and the next call takes another
 session, so keep calling after an error. A pass starts no new deletion after 5 seconds, so with the S3 adapter's
 timeout it takes about 10 seconds at most, plus the time your `quiesced` function needs.

@@ -96,6 +96,7 @@ pub fn run(db: pog.Connection) -> Nil {
   one_pass_is_bounded(db)
   another_worker_finishes_first(db)
   new_fences_do_not_starve_a_failed_session(db)
+  every_kind_of_session_gets_its_turn(db)
   outage_leaves_finished_erasures_finished(db)
   restricted_runtime_role(db)
   io.println(
@@ -752,11 +753,52 @@ fn new_fences_do_not_starve_a_failed_session(db: pog.Connection) -> Nil {
   let assert Ok(Nil) = process.receive(turns, 0)
   list.each(list.repeat(Nil, 30), fn(_) {
     let _ = fenced_with(db, "new-request", 1)
-    server.erase_next(db, eraser, 3600)
+    let _ = server.erase_next(db, eraser, 3600)
+    time_passes(db, 10)
   })
   assert process.receive(turns, 0) == Ok(Nil)
   assert process.receive(turns, 0) == Ok(Nil)
   opened.erase(db, unproven(provider()), id)
+}
+
+fn time_passes(db: pog.Connection, seconds: Int) -> Nil {
+  let assert Ok(_) =
+    pog.query(
+      "UPDATE retrace_tombstones SET fenced_at=fenced_at-($1*interval '1 second'),checked_at=checked_at-($1*interval '1 second'),reconciled_at=reconciled_at-($1*interval '1 second')",
+    )
+    |> pog.parameter(pog.int(seconds))
+    |> pog.execute(db)
+  Nil
+}
+
+// A new request goes ahead of the finished sessions that are due for a repeat,
+// and a session that cannot finish does not keep the repeats from their turn.
+fn every_kind_of_session_gets_its_turn(db: pog.Connection) -> Nil {
+  let eraser = unproven(provider())
+  let finished =
+    list.map([1, 2, 3], fn(_) {
+      let id = fenced_with(db, "due-for-repeat", 1)
+      opened.erase(db, eraser, id)
+      id
+    })
+  let #(wire.Grant(session:, ..), _) = admitted(db, "cannot-finish")
+  let assert Error(_) =
+    server.archive_segment_next(db, uncertain(provider()), 0)
+  let assert Ok(_) = server.fence(db, session.id)
+  time_passes(db, 7200)
+  let new = fenced_with(db, "new-request", 1)
+  let turns =
+    list.map(list.repeat(Nil, 100), fn(_) {
+      let assert Ok(Some(#(id, _))) = server.erase_next(db, eraser, 3600)
+      time_passes(db, 1)
+      id
+    })
+  let before_new = list.take_while(turns, fn(id) { id != new })
+  assert list.contains(turns, new)
+  assert !list.any(finished, list.contains(before_new, _))
+  assert list.contains(before_new, session.id)
+  assert list.all(finished, list.contains(turns, _))
+  opened.erase(db, proven(provider()), session.id)
 }
 
 // The repeat deletes of a finished session fail during an outage. That must not

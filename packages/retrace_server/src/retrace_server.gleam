@@ -688,9 +688,9 @@ pub fn erasure_status(
 /// pass tries at most 8 keys, chosen at random so that keys that keep failing
 /// cannot hold back the others, and starts no delete after 5 seconds. A pass
 /// with a failed key keeps what succeeded and returns the first error. Neither
-/// function of the `Eraser` runs inside a transaction. Recording rows are cleared and the tombstone is
-/// marked reconciled only once every attempt is completed or quiescent and every
-/// key deleted.
+/// function of the `Eraser` runs inside a transaction. Recording rows are
+/// cleared and the tombstone is marked reconciled only once every attempt is
+/// completed or quiescent and every key deleted.
 /// Repeating a completed session deletes its retained keys again, which also
 /// covers a backup restore that brought objects back.
 pub fn erase(
@@ -823,17 +823,19 @@ fn mark_deleted(
 
 /// Advance the unfinished tombstone that waited longest since its fence or its
 /// last check, or one completed longer ago than `interval_seconds`, and report
-/// its erasure state. `None` means no tombstone is due.
+/// its erasure state. An unfinished one goes before the completed ones at most
+/// once a minute. `None` means no tombstone is due.
 pub fn erase_next(
   db: pog.Connection,
   eraser: Eraser,
   interval_seconds: Int,
 ) -> Result(Option(#(String, Erasure)), Error) {
-  // The turn commits before the pass runs, so a pass that fails moves its
-  // session behind all the others instead of being picked again.
+  // The turn commits before the pass runs, so a pass that fails does not pick
+  // its session again at once. Unfinished sessions go before repeats, but each
+  // only once a minute, so one that cannot finish leaves the repeats a turn.
   use rows <- result.try(
     pog.query(
-      "UPDATE retrace_tombstones SET checked_at=clock_timestamp() WHERE session_id=(SELECT session_id FROM retrace_tombstones WHERE reconciled_at IS NULL OR reconciled_at < now() - ($1 * interval '1 second') ORDER BY greatest(checked_at,fenced_at) LIMIT 1) RETURNING session_id",
+      "UPDATE retrace_tombstones SET checked_at=clock_timestamp() WHERE session_id=(SELECT session_id FROM retrace_tombstones WHERE reconciled_at IS NULL OR reconciled_at < now() - ($1 * interval '1 second') ORDER BY reconciled_at IS NOT NULL OR coalesce(checked_at > now() - interval '1 minute',false),greatest(checked_at,fenced_at) LIMIT 1) RETURNING session_id",
     )
     |> pog.parameter(pog.int(int.max(interval_seconds, 1)))
     |> select(decode.field(0, decode.string, decode.success), db),
