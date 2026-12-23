@@ -9,6 +9,7 @@ import gleam/erlang/process
 import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
 import opened
 import pog
@@ -91,6 +92,8 @@ pub fn run(db: pog.Connection) -> Nil {
   elapsed_time_is_floored(db)
   legacy_schema_is_refused(db)
   failed_objects_delay_only_themselves(db)
+  slow_failures_lose_nothing(db)
+  one_pass_is_bounded(db)
   new_fences_do_not_starve_a_failed_session(db)
   outage_leaves_finished_erasures_finished(db)
   restricted_runtime_role(db)
@@ -623,6 +626,87 @@ fn failed_objects_delay_only_themselves(db: pog.Connection) -> Nil {
   assert list.sort(deleted_keys(db, id), string.compare)
     == list.drop(keys.rows, 9)
   opened.erase(db, unproven(provider), id)
+}
+
+// The database pool drops a connection held for 5 seconds, which is also how
+// long the S3 adapter waits. A slow host and a slow failed delete must lose
+// neither the host's proof nor any deletion that worked.
+fn slow_failures_lose_nothing(db: pog.Connection) -> Nil {
+  let provider = provider()
+  let grant = opened.grant(db, "slow-failure")
+  let assert Ok(#(recorder, _)) = retrace.start(wire.origin(grant.session), "0")
+  let _ = opened.append(db, grant, recorder, 5, 1, "1")
+  let id = grant.session.id
+  let assert Error(server.Storage(server.Unavailable)) =
+    server.archive_segment_next(db, uncertain(provider), 0)
+  let assert Ok(_) = server.fence(db, id)
+  let removed = process.new_subject()
+  let eraser =
+    server.Eraser(
+      fn(key) {
+        case string.contains(key, "/segments/") {
+          True -> {
+            process.sleep(5200)
+            Error(server.Unavailable)
+          }
+          False -> {
+            process.send(removed, key)
+            Ok(Nil)
+          }
+        }
+      },
+      fn(_) {
+        process.sleep(5200)
+        server.Quiescent("check: provider confirmed")
+      },
+    )
+  assert server.erase(db, eraser, id)
+    == Error(server.Storage(server.Unavailable))
+  let assert [server.WriteAttempt(state: server.Quiesced, ..)] =
+    attempts(db, id)
+  assert list.sort(deleted_keys(db, id), string.compare)
+    == list.sort(received(removed, []), string.compare)
+  opened.erase(db, proven(provider), id)
+}
+
+fn received(subject: process.Subject(a), found: List(a)) -> List(a) {
+  case process.receive(subject, 0) {
+    Ok(value) -> received(subject, [value, ..found])
+    Error(_) -> found
+  }
+}
+
+// A pass tries at most eight keys, starts no delete after 5 seconds, and
+// returns the first of its errors.
+fn one_pass_is_bounded(db: pog.Connection) -> Nil {
+  let id = fenced_with(db, "bounded-pass", 12)
+  let tried = process.new_subject()
+  let failing = fn(wait) {
+    server.Eraser(
+      fn(key) {
+        process.sleep(wait)
+        process.send(tried, key)
+        Error(server.InvalidObject)
+      },
+      fn(_) { server.MayPublish },
+    )
+  }
+  let assert Error(_) = server.erase(db, failing(0), id)
+  assert list.length(received(tried, [])) == 8
+  let assert Error(_) = server.erase(db, failing(5200), id)
+  assert list.length(received(tried, [])) == 1
+
+  let errors = process.new_subject()
+  process.send(errors, server.Missing)
+  let distinct =
+    server.Eraser(
+      fn(_) {
+        Error(process.receive(errors, 0) |> result.unwrap(server.Unavailable))
+      },
+      fn(_) { server.MayPublish },
+    )
+  assert server.erase(db, distinct, id) == Error(server.Storage(server.Missing))
+  opened.erase(db, unproven(provider()), id)
 }
 
 fn new_fences_do_not_starve_a_failed_session(db: pog.Connection) -> Nil {
