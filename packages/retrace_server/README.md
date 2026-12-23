@@ -68,8 +68,8 @@ attempt, committed under the session lock before the PUT is dispatched. Its stat
 
 The host decides which attempts can no longer publish. `erase` takes an `Eraser(remove, quiesced)`, and on every
 pass calls `quiesced` for each attempt that might still publish. It answers `MayPublish`, or
-`Quiescent(basis)` with the reason, which Retrace records. The function runs inside the session lock, so it
-answers from local state and makes no remote calls. It receives:
+`Quiescent(basis)` with the reason, which Retrace records. The function runs outside any
+transaction, once per attempt and one after another, so keep it quick. It receives:
 
 - `state` and `object_key`;
 - `since_admission_seconds`, rounded down. A worker can pause after admission and send its PUT arbitrarily
@@ -88,7 +88,12 @@ finishes inside the calling process, and leaves an `InFlight` one unproven.
 
 `erase_next` takes the session that waited longest. When its pass fails, for example because one object cannot
 be deleted, the other objects of the pass stay deleted, the call returns the error and the next call takes another
-session, so keep calling after an error. An error never reopens a finished erasure.
+session, so keep calling after an error. A pass starts no new deletion after 5 seconds, so with the S3 adapter's
+timeout it takes about 10 seconds at most, plus the time your `quiesced` function needs.
+
+Repeating a finished erasure deletes its objects again. A pass that fails leaves it `Erased`. A pass that succeeds
+but does not reach every object, because there are more than eight or they are slow, reports `Erasing` until later
+passes have repeated them all.
 
 `erase` and `erase_next` return the typed `Erasure`, and `reconciled_at` is set only on `Erased`;
 `erasure_status` reads it later. A host that proves nothing leaves the session `AwaitingWriters`, which is

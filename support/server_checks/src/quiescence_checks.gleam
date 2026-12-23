@@ -94,11 +94,12 @@ pub fn run(db: pog.Connection) -> Nil {
   failed_objects_delay_only_themselves(db)
   slow_failures_lose_nothing(db)
   one_pass_is_bounded(db)
+  another_worker_finishes_first(db)
   new_fences_do_not_starve_a_failed_session(db)
   outage_leaves_finished_erasures_finished(db)
   restricted_runtime_role(db)
   io.println(
-    "PASS uncertain PUT keeps erasure incomplete until the host proves quiescence, dead and paused workers, multiple attempts and keys, failed deletion that delays only its own object, a failed session that keeps its turn, finished erasures that an outage leaves finished, idempotence, caller rollback, a worker paused after admission, host policy over time since failure, floored elapsed time, refusal of a legacy schema and a restricted runtime role",
+    "PASS uncertain PUT keeps erasure incomplete until the host proves quiescence, dead and paused workers, multiple attempts and keys, failed deletion that delays only its own object, slow failures that lose nothing, a bounded pass, two workers on one session, a failed session that keeps its turn, finished erasures that an outage leaves finished, idempotence, caller rollback, a worker paused after admission, host policy over time since failure, floored elapsed time, refusal of a legacy schema and a restricted runtime role",
   )
 }
 
@@ -709,6 +710,28 @@ fn one_pass_is_bounded(db: pog.Connection) -> Nil {
   opened.erase(db, unproven(provider()), id)
 }
 
+// While one worker waits for its delete, another finishes the whole session.
+// The first worker's late result changes nothing, whether it worked or failed.
+fn another_worker_finishes_first(db: pog.Connection) -> Nil {
+  let other = unproven(provider())
+  list.each([Ok(Nil), Error(server.Unavailable)], fn(late) {
+    let id = fenced_with(db, "two-workers", 3)
+    let eraser =
+      server.Eraser(
+        fn(_) {
+          assert server.erase(db, other, id) == Ok(server.Erased)
+          late
+        },
+        fn(_) { server.MayPublish },
+      )
+    assert server.erase(db, eraser, id)
+      == late
+      |> result.map_error(server.Storage)
+      |> result.replace(server.Erased)
+    assert server.erasure_status(db, id) == Ok(Some(server.Erased))
+  })
+}
+
 fn new_fences_do_not_starve_a_failed_session(db: pog.Connection) -> Nil {
   let id = fenced_with(db, "failed-session", 1)
   let turns = process.new_subject()
@@ -748,6 +771,23 @@ fn outage_leaves_finished_erasures_finished(db: pog.Connection) -> Nil {
   let assert Error(server.Storage(server.Unavailable)) =
     server.erase(db, down, id)
   assert server.erasure_status(db, id) == Ok(Some(server.Erased))
+
+  // Repeating until Erased deletes every object again, over several passes.
+  let id = fenced_with(db, "repeated", 10)
+  opened.erase(db, unproven(provider()), id)
+  let again = process.new_subject()
+  let repeating =
+    server.Eraser(
+      fn(key) {
+        process.send(again, key)
+        Ok(Nil)
+      },
+      fn(_) { server.MayPublish },
+    )
+  assert server.erase(db, repeating, id) == Ok(server.Erasing)
+  opened.erase(db, repeating, id)
+  assert list.length(list.unique(received(again, []))) == 10
+  assert server.erase(db, repeating, "never-fenced") == Error(server.Conflict)
 }
 
 // The documented runtime privileges are enough, and the attempt sequence is

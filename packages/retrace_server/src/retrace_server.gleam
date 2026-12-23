@@ -91,8 +91,8 @@ pub type Quiescence {
 }
 
 /// What erasure needs from the host: object removal, and the host's own
-/// decision on each attempt that might still publish. `quiesced` runs inside
-/// the session lock on every pass, so it answers from local state.
+/// decision on each attempt that might still publish. Erasure calls both on
+/// every pass, outside any transaction.
 pub type Eraser {
   Eraser(
     remove: fn(String) -> Result(Nil, StorageError),
@@ -686,8 +686,9 @@ pub fn erasure_status(
 /// might still publish. Keys owned by an attempt not yet proven quiescent are
 /// never deleted or counted as done, and the result is `AwaitingWriters`. Each
 /// pass tries at most 8 keys, chosen at random so that keys that keep failing
-/// cannot hold back the others. A pass with a failed key keeps what succeeded
-/// and returns the first error; recording rows are cleared and the tombstone is
+/// cannot hold back the others, and starts no delete after 5 seconds. A pass
+/// with a failed key keeps what succeeded and returns the first error. Neither
+/// function of the `Eraser` runs inside a transaction. Recording rows are cleared and the tombstone is
 /// marked reconciled only once every attempt is completed or quiescent and every
 /// key deleted.
 /// Repeating a completed session deletes its retained keys again, which also
@@ -697,88 +698,127 @@ pub fn erase(
   eraser: Eraser,
   id: String,
 ) -> Result(Erasure, Error) {
-  use #(state, outcome) <- result.try({
-    use tx <- transaction(db)
-    use _ <- result.try(lock_session(tx, id))
-    use _ <- result.try(case require_live(tx, id) {
-      Error(Deleted) -> Ok(Nil)
-      Ok(_) -> Error(Conflict)
-      Error(error) -> Error(error)
-    })
-    use finished <- result.try(erasure_status(tx, id))
-    // A completed tombstone is deliberately swept again; an unfinished one
-    // resumes its durable per-object cursor. Every pass handles at most 8 keys.
-    use _ <- result.try(
-      pog.query(
-        "UPDATE retrace_deletion_objects SET deleted_at=NULL WHERE session_id=$1 AND EXISTS (SELECT 1 FROM retrace_tombstones WHERE session_id=$1 AND reconciled_at IS NOT NULL)",
-      )
-      |> pog.parameter(pog.text(id))
-      |> run(tx),
-    )
-    use _ <- result.try(
-      pog.query(
-        "UPDATE retrace_tombstones SET reconciled_at=NULL,checked_at=clock_timestamp() WHERE session_id=$1",
-      )
-      |> pog.parameter(pog.text(id))
-      |> run(tx),
-    )
-    use _ <- result.try(ask_host(tx, eraser, id))
-    use keys <- result.try(
-      pog.query(
-        "SELECT object_key FROM retrace_deletion_objects d WHERE d.session_id=$1 AND d.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM retrace_write_attempts a WHERE a.session_id=d.session_id AND a.object_key=d.object_key AND a.state IN ('in_flight','failed')) ORDER BY random() LIMIT 8",
-      )
-      |> pog.parameter(pog.text(id))
-      |> select(decode.field(0, decode.string, decode.success), tx),
-    )
-    use outcomes <- result.try(
-      list.try_map(keys, fn(key) {
-        case eraser.remove(key) {
-          Ok(_) ->
-            pog.query(
-              "UPDATE retrace_deletion_objects SET deleted_at=now() WHERE session_id=$1 AND object_key=$2",
-            )
-            |> pog.parameter(pog.text(id))
-            |> pog.parameter(pog.text(key))
-            |> run(tx)
-            |> result.map(Ok)
-          // Rolling back keeps a completed session completed.
-          Error(error) if finished == Some(Erased) -> Error(Storage(error))
-          Error(error) -> Ok(Error(Storage(error)))
-        }
-      }),
-    )
-    let outcome = result.all(outcomes)
-    use unresolved <- result.try(count(tx, unresolved_count, id))
-    use remaining <- result.try(count(
-      tx,
-      "SELECT count(*) FROM retrace_deletion_objects WHERE session_id=$1 AND deleted_at IS NULL",
-      id,
-    ))
-    case unresolved, remaining {
-      0, 0 -> {
-        use _ <- result.try(
-          [
-            "DELETE FROM retrace_archive_objects WHERE session_id=$1",
-            "DELETE FROM retrace_archive_deferrals WHERE session_id=$1",
-            "DELETE FROM retrace_chunks WHERE session_id=$1",
-            "DELETE FROM retrace_sessions WHERE id=$1",
-          ]
-          |> list.try_each(fn(sql) {
-            pog.query(sql) |> pog.parameter(pog.text(id)) |> run(tx)
-          }),
-        )
+  use state <- result.try(erasure_status(db, id))
+  case state {
+    None -> Error(Conflict)
+    Some(before) -> {
+      use _ <- result.try(
         pog.query(
-          "UPDATE retrace_tombstones SET reconciled_at=now() WHERE session_id=$1",
+          "UPDATE retrace_tombstones SET checked_at=clock_timestamp() WHERE session_id=$1",
         )
         |> pog.parameter(pog.text(id))
-        |> run(tx)
-        |> result.replace(#(Erased, outcome))
+        |> run(db),
+      )
+      use _ <- result.try(ask_host(db, eraser, id))
+      let repeated = before == Erased
+      use keys <- result.try(
+        pog.query(
+          "SELECT object_key FROM retrace_deletion_objects d WHERE d.session_id=$1 AND ($2 OR d.deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM retrace_write_attempts a WHERE a.session_id=d.session_id AND a.object_key=d.object_key AND a.state IN ('in_flight','failed')) ORDER BY random() LIMIT 8",
+        )
+        |> pog.parameter(pog.text(id))
+        |> pog.parameter(pog.bool(repeated))
+        |> select(decode.field(0, decode.string, decode.success), db),
+      )
+      // The fence is permanent and admits no new upload, so these keys stay
+      // safe to delete without the lock, by any number of workers. A deletion
+      // whose mark is lost is only repeated.
+      let #(deleted, outcome) =
+        remove_keys(eraser, keys, monotonic_ms() + 5000, [], Ok(Nil))
+      case repeated, outcome {
+        // Nothing was written, so a completed session stays completed.
+        True, Error(error) -> Error(Storage(error))
+        _, _ -> {
+          use state <- result.try(mark_deleted(db, id, deleted, repeated))
+          outcome |> result.replace(state) |> result.map_error(Storage)
+        }
       }
-      0, _ -> Ok(#(Erasing, outcome))
-      waiting, _ -> Ok(#(AwaitingWriters(waiting), outcome))
     }
+  }
+}
+
+// Holds no lock or connection: the database pool drops a connection held for
+// 5 seconds, and one remote call may take that long.
+fn remove_keys(
+  eraser: Eraser,
+  keys: List(String),
+  deadline: Int,
+  deleted: List(String),
+  outcome: Result(Nil, StorageError),
+) -> #(List(String), Result(Nil, StorageError)) {
+  case keys {
+    [] -> #(deleted, outcome)
+    [key, ..rest] -> {
+      let #(deleted, outcome) = case eraser.remove(key) {
+        Ok(_) -> #([key, ..deleted], outcome)
+        Error(error) -> #(deleted, result.try(outcome, fn(_) { Error(error) }))
+      }
+      case monotonic_ms() < deadline {
+        True -> remove_keys(eraser, rest, deadline, deleted, outcome)
+        False -> #(deleted, outcome)
+      }
+    }
+  }
+}
+
+// Record the deletions of one pass and, if they were the last, complete the
+// session. The lock makes two workers that finish together count in turn.
+fn mark_deleted(
+  db: pog.Connection,
+  id: String,
+  deleted: List(String),
+  repeated: Bool,
+) -> Result(Erasure, Error) {
+  use tx <- transaction(db)
+  use _ <- result.try(lock_session(tx, id))
+  // A repeat pass over a completed session starts its deletions over.
+  use _ <- result.try(case repeated {
+    False -> Ok(Nil)
+    True ->
+      [
+        "UPDATE retrace_deletion_objects SET deleted_at=NULL WHERE session_id=$1 AND EXISTS (SELECT 1 FROM retrace_tombstones WHERE session_id=$1 AND reconciled_at IS NOT NULL)",
+        "UPDATE retrace_tombstones SET reconciled_at=NULL WHERE session_id=$1",
+      ]
+      |> list.try_each(fn(sql) {
+        pog.query(sql) |> pog.parameter(pog.text(id)) |> run(tx)
+      })
   })
-  result.replace(outcome, state)
+  use _ <- result.try(
+    pog.query(
+      "UPDATE retrace_deletion_objects SET deleted_at=now() WHERE session_id=$1 AND object_key=ANY($2)",
+    )
+    |> pog.parameter(pog.text(id))
+    |> pog.parameter(pog.array(pog.text, deleted))
+    |> run(tx),
+  )
+  use unresolved <- result.try(count(tx, unresolved_count, id))
+  use remaining <- result.try(count(
+    tx,
+    "SELECT count(*) FROM retrace_deletion_objects WHERE session_id=$1 AND deleted_at IS NULL",
+    id,
+  ))
+  case unresolved, remaining {
+    0, 0 -> {
+      use _ <- result.try(
+        [
+          "DELETE FROM retrace_archive_objects WHERE session_id=$1",
+          "DELETE FROM retrace_archive_deferrals WHERE session_id=$1",
+          "DELETE FROM retrace_chunks WHERE session_id=$1",
+          "DELETE FROM retrace_sessions WHERE id=$1",
+        ]
+        |> list.try_each(fn(sql) {
+          pog.query(sql) |> pog.parameter(pog.text(id)) |> run(tx)
+        }),
+      )
+      pog.query(
+        "UPDATE retrace_tombstones SET reconciled_at=now() WHERE session_id=$1",
+      )
+      |> pog.parameter(pog.text(id))
+      |> run(tx)
+      |> result.replace(Erased)
+    }
+    0, _ -> Ok(Erasing)
+    waiting, _ -> Ok(AwaitingWriters(waiting))
+  }
 }
 
 /// Advance the unfinished tombstone that waited longest since its fence or its
@@ -1012,6 +1052,9 @@ fn digest(input: String) -> String
 fn same_digest(given: String, expected: String) -> Bool
 
 /// URL-safe base64 of this many cryptographically strong random bytes.
+@external(erlang, "retrace_server_ffi", "monotonic_ms")
+fn monotonic_ms() -> Int
+
 @external(erlang, "retrace_server_ffi", "random_token")
 fn random_token(bytes: Int) -> String
 
