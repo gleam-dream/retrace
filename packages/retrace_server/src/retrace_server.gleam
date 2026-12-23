@@ -900,7 +900,8 @@ fn batch_for_chunk(
   use batch <- result.try(case chunk.payload {
     Some(payload) ->
       case digest(payload) == chunk.digest {
-        True -> wire.decode_batch(payload) |> result.map_error(InvalidBatch)
+        True ->
+          wire.decode_batch(payload) |> result.replace_error(CorruptArchive)
         False -> Error(CorruptArchive)
       }
     None -> {
@@ -936,7 +937,7 @@ fn read_object(store: ObjectStore, chunk: Chunk) -> Result(List(Batch), Error) {
         True ->
           wire.decode_batch(text)
           |> result.map(fn(batch) { [batch] })
-          |> result.map_error(InvalidBatch)
+          |> result.replace_error(CorruptArchive)
         False -> Error(CorruptArchive)
       }
     }
