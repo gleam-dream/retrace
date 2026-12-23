@@ -9,6 +9,7 @@ import {
   EventLabel,
 } from "./retrace_frontend/viewer.mjs";
 import { css } from "./style.mjs";
+import { runTask } from "./task.mjs";
 import { createViewer } from "./viewer.mjs";
 const message = (error) => error?.message || String(error);
 const sessionFrom = (s) => {
@@ -21,47 +22,8 @@ const sessionFrom = (s) => {
     throw Error("Invalid session metadata");
   return new Session(s.id, s.user_ref, s.build, s.contract, s.platform);
 };
-// The application owns each task's resources. The viewer owns cancellation of
-// those tasks, including callbacks that complete synchronously or arrive late.
-function request(task, signal) {
-  return new Promise((resolve, reject) => {
-    let settled = false,
-      cancel,
-      cancelled = false;
-    const abort = () => {
-      if (settled) return;
-      settled = true;
-      cancelled = true;
-      signal?.removeEventListener("abort", abort);
-      try {
-        cancel?.();
-      } catch {
-        /* Cancellation must still settle the request. */
-      }
-      reject(Error("Request cancelled"));
-    };
-    if (signal?.aborted) {
-      reject(Error("Request cancelled"));
-      return;
-    }
-    signal?.addEventListener("abort", abort, { once: true });
-    try {
-      cancel = task((result) => {
-        if (settled) return;
-        settled = true;
-        signal?.removeEventListener("abort", abort);
-        result.isOk() ? resolve(result[0]) : reject(Error(result[0]));
-      });
-      if (cancelled) cancel?.();
-    } catch (error) {
-      if (!settled) {
-        settled = true;
-        signal?.removeEventListener("abort", abort);
-        reject(error);
-      }
-    }
-  });
-}
+const request = (task, signal) =>
+  runTask(task, { signal, cancelled: "Request cancelled", failure: Error });
 const task = (work) => (reply) => {
   const controller = new AbortController();
   work(AbortSignal.any([controller.signal, AbortSignal.timeout(10000)])).then(
