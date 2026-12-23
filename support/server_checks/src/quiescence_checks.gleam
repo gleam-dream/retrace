@@ -83,6 +83,7 @@ pub fn run(db: pog.Connection) -> Nil {
   paused_worker_after_fence(db)
   multiple_attempts_and_keys(db)
   failed_deletion_is_retryable(db)
+  failed_deletion_delays_only_its_session(db)
   idempotent_fence_and_erasure(db)
   rolled_back_fence(db)
   paused_after_admission(db)
@@ -91,7 +92,7 @@ pub fn run(db: pog.Connection) -> Nil {
   legacy_schema_is_refused(db)
   restricted_runtime_role(db)
   io.println(
-    "PASS uncertain PUT keeps erasure incomplete until the host proves quiescence, dead and paused workers, multiple attempts and keys, failed deletion, idempotence, caller rollback, a worker paused after admission, host policy over time since failure, floored elapsed time, refusal of a legacy schema and a restricted runtime role",
+    "PASS uncertain PUT keeps erasure incomplete until the host proves quiescence, dead and paused workers, multiple attempts and keys, failed deletion that delays only its own session, idempotence, caller rollback, a worker paused after admission, host policy over time since failure, floored elapsed time, refusal of a legacy schema and a restricted runtime role",
   )
 }
 
@@ -336,6 +337,43 @@ fn failed_deletion_is_retryable(db: pog.Connection) -> Nil {
   let assert Ok(Some(server.Erasing)) = server.erasure_status(db, session.id)
   assert list.length(objects(provider)) == 1
   opened.erase(db, unproven(provider), session.id)
+  assert objects(provider) == []
+  Nil
+}
+
+// One object that cannot be deleted must not keep other recordings from being
+// erased: a pass that fails still gives up its turn.
+fn failed_deletion_delays_only_its_session(db: pog.Connection) -> Nil {
+  let provider = provider()
+  let fenced = fn(label) {
+    let #(wire.Grant(session:, ..), _) = admitted(db, label)
+    let assert Ok(True) =
+      server.archive_segment_next(db, accepting(provider), 0)
+    let assert Ok(_) = server.fence(db, session.id)
+    session.id
+  }
+  let undeletable = fenced("undeletable")
+  let healthy = [fenced("healthy"), fenced("healthy")]
+  let refusing =
+    server.Eraser(
+      fn(key) {
+        case string.contains(key, undeletable) {
+          True -> Error(server.Unavailable)
+          False -> remove(provider, key)
+        }
+      },
+      fn(_) { server.MayPublish },
+    )
+  // Earlier checks leave fenced sessions behind, so allow each of them a turn.
+  let results =
+    list.map(list.repeat(Nil, 20), fn(_) {
+      server.erase_next(db, refusing, 3600)
+    })
+  assert list.contains(results, Error(server.Storage(server.Unavailable)))
+  assert list.map(healthy, server.erasure_status(db, _))
+    == [Ok(Some(server.Erased)), Ok(Some(server.Erased))]
+  let assert Ok(Some(server.Erasing)) = server.erasure_status(db, undeletable)
+  opened.erase(db, unproven(provider), undeletable)
   assert objects(provider) == []
   Nil
 }
