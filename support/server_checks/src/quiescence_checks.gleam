@@ -528,8 +528,9 @@ fn elapsed_time_is_floored(db: pog.Connection) -> Nil {
   Nil
 }
 
-// A version from before 0.1.0 created these tables. A deletion it left half
-// done must finish after migrate, not stay hidden with its object still stored.
+// A version from before 0.1.0 created these tables and recorded no uploads. A
+// deletion it began, or reported finished, must wait for the host's word on the
+// uploads nobody recorded, and then finish.
 fn deletion_from_before_attempts_finishes(db: pog.Connection) -> Nil {
   let assert Error(pog.TransactionRolledBack(Nil)) =
     pog.transaction(db, fn(tx) {
@@ -545,6 +546,10 @@ fn deletion_from_before_attempts_finishes(db: pog.Connection) -> Nil {
           "INSERT INTO retrace_chunks VALUES('old',0,1,NULL,'d','old-key')",
           "INSERT INTO retrace_tombstones(session_id) VALUES('old')",
           "INSERT INTO retrace_deletion_objects(session_id,object_key) VALUES('old','old-key')",
+          "INSERT INTO retrace_tombstones(session_id,reconciled_at) VALUES('reported',now())",
+          "INSERT INTO retrace_deletion_objects VALUES('reported','reported-key',now())",
+          "INSERT INTO retrace_sessions(id,user_ref,metadata,sequence) VALUES('kept','u','{}',1)",
+          "INSERT INTO retrace_chunks VALUES('kept',0,1,NULL,'d','kept-key')",
         ],
         fn(sql) {
           let assert Ok(_) = pog.query(sql) |> pog.execute(tx)
@@ -553,17 +558,32 @@ fn deletion_from_before_attempts_finishes(db: pog.Connection) -> Nil {
       )
       let assert Ok(Nil) = server.migrate(tx)
       let removed = process.new_subject()
-      let eraser =
-        server.Eraser(
-          fn(key) {
-            process.send(removed, key)
-            Ok(Nil)
-          },
-          fn(_) { server.MayPublish },
+      let erase = fn(id, answer) {
+        server.erase(
+          tx,
+          server.Eraser(
+            fn(key) {
+              process.send(removed, key)
+              Ok(Nil)
+            },
+            fn(_) { answer },
+          ),
+          id,
         )
-      assert server.erase_next(tx, eraser, 3600)
-        == Ok(Some(#("old", server.Erased)))
-      assert process.receive(removed, 0) == Ok("old-key")
+      }
+      list.each([#("old", "old-key"), #("reported", "reported-key")], fn(row) {
+        let #(id, key) = row
+        assert erase(id, server.MayPublish) == Ok(server.AwaitingWriters(1))
+        assert process.receive(removed, 0) == Error(Nil)
+        assert erase(id, server.Quiescent("checked by the host"))
+          == Ok(server.Erased)
+        assert process.receive(removed, 0) == Ok(key)
+      })
+      // The live session's upload is open too. A second migrate adds nothing.
+      let assert Ok(Nil) = server.migrate(tx)
+      let assert [server.WriteAttempt(state: server.InFlight, ..)] =
+        attempts(tx, "kept")
+      assert server.erasure_status(tx, "reported") == Ok(Some(server.Erased))
       Error(Nil)
     })
   Nil
