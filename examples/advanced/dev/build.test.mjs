@@ -115,3 +115,13 @@ test("the mutable development ID is refused as a release ID before any bundling"
     /unique release build ID/.test(error.stderr),
   );
 });
+
+test("the viewer reads recordings from the configured collector, as the application does", async () => {
+  const endpoint = "https://collector.example.test";
+  const viewer = resolve(scratch, "viewer");
+  await promisify(execFile)("npm", ["run", "build", "--", "--outDir", viewer], {
+    cwd: resolve(app, "viewer"),
+    env: { ...process.env, VITE_RETRACE_ENDPOINT: endpoint },
+  });
+  assert.ok((await bundleText(viewer)).includes(endpoint));
+});

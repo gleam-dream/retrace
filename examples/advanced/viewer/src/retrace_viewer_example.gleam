@@ -16,7 +16,7 @@ pub fn main() -> fn() -> Nil {
     )
   let source = case local_archive.selected() {
     True -> local_archive.source()
-    False -> viewer.collector("http://127.0.0.1:4417")
+    False -> viewer.collector(api.endpoint())
   }
   let config = viewer.new(source, artifacts)
   let assert Ok(dispose) =

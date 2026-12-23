@@ -777,9 +777,11 @@ pub fn erase_next(
   eraser: Eraser,
   interval_seconds: Int,
 ) -> Result(Option(#(String, Erasure)), Error) {
+  // The turn commits before the pass runs, so a pass that fails moves its
+  // session behind all the others instead of being picked again.
   use rows <- result.try(
     pog.query(
-      "SELECT session_id FROM retrace_tombstones WHERE reconciled_at IS NULL OR reconciled_at < now() - ($1 * interval '1 second') ORDER BY checked_at NULLS FIRST, fenced_at LIMIT 1",
+      "UPDATE retrace_tombstones SET checked_at=clock_timestamp() WHERE session_id=(SELECT session_id FROM retrace_tombstones WHERE reconciled_at IS NULL OR reconciled_at < now() - ($1 * interval '1 second') ORDER BY checked_at NULLS FIRST, fenced_at LIMIT 1) RETURNING session_id",
     )
     |> pog.parameter(pog.int(int.max(interval_seconds, 1)))
     |> select(decode.field(0, decode.string, decode.success), db),
