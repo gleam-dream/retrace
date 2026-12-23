@@ -144,7 +144,8 @@ type Chunk {
 /// Create the schema, or add what a later version needs to an existing one.
 pub fn migrate(db: pog.Connection) -> Result(Nil, Error) {
   [
-    "CREATE TABLE IF NOT EXISTS retrace_tombstones (session_id text PRIMARY KEY, fenced_at timestamptz NOT NULL DEFAULT now(), reconciled_at timestamptz, checked_at timestamptz)",
+    "CREATE TABLE IF NOT EXISTS retrace_tombstones (session_id text PRIMARY KEY, fenced_at timestamptz NOT NULL DEFAULT now(), reconciled_at timestamptz)",
+    "ALTER TABLE retrace_tombstones ADD COLUMN IF NOT EXISTS checked_at timestamptz",
     "CREATE TABLE IF NOT EXISTS retrace_deletion_objects (session_id text NOT NULL REFERENCES retrace_tombstones(session_id), object_key text NOT NULL, deleted_at timestamptz, PRIMARY KEY(session_id,object_key))",
     "CREATE TABLE IF NOT EXISTS retrace_write_attempts (
       attempt_id bigserial PRIMARY KEY, session_id text NOT NULL, object_key text NOT NULL,

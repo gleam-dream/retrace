@@ -295,10 +295,10 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
 
 ### Databases from before 0.1.0
 
-`migrate` no longer looks for a draft database from before `retrace_server` 0.1.0, and the
-`UnsupportedSchema` error is removed. Delete it from your `case` expressions. Databases from 0.1.0
-and later are not affected. Do not run this version on an older draft: `migrate` returns `Ok`, but
-erasure fails with a `Database` error.
+`migrate` now upgrades a database from before `retrace_server` 0.1.0 instead of refusing it, and a
+deletion that was begun there can finish. The `UnsupportedSchema` error is removed: delete it from
+your `case` expressions. Stop every worker of the old version first, because its uploads are not
+recorded and erasure cannot wait for them. Databases from 0.1.0 and later do not change.
 
 ## Core (`retrace`)
 
