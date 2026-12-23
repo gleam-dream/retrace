@@ -69,7 +69,8 @@ attempt, committed under the session lock before the PUT is dispatched. Its stat
 The host decides which attempts can no longer publish. `erase` takes an `Eraser(remove, quiesced)`, and on every
 pass calls `quiesced` for each attempt that might still publish. It answers `MayPublish`, or
 `Quiescent(basis)` with the reason, which Retrace records. The function runs outside any
-transaction, once per attempt and one after another, so keep it quick. It receives:
+transaction, for one attempt after another, so keep it quick. Two workers that erase the same session
+can call it at the same time. It receives:
 
 - `state` and `object_key`;
 - `since_admission_seconds`, rounded down. A worker can pause after admission and send its PUT arbitrarily

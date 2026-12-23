@@ -18,6 +18,8 @@ The lock protected nothing during the deletions. A fence is permanent and admits
 
 ## Consequences
 
-When a worker dies between a deletion and its mark, the key is deleted again. Two workers can delete the same key; both mark it, and the lock makes them count in turn, so one of them sees the end.
+When a worker dies between a deletion and its mark, the key is deleted again. Two workers can delete the same key; both mark it, and the lock makes them count in turn, so one of them sees the end. A repeat reopens a finished session only if its finish time is still the one the repeat saw at its start, so a slow repeat cannot undo a newer finish.
+
+Calls of `quiesced` and `remove` for one session can overlap, so the host's functions must allow it.
 
 `quiesced` may now take time, but a pass calls it for each open attempt in turn.

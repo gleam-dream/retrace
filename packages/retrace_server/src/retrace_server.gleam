@@ -92,7 +92,8 @@ pub type Quiescence {
 
 /// What erasure needs from the host: object removal, and the host's own
 /// decision on each attempt that might still publish. Erasure calls both on
-/// every pass, outside any transaction.
+/// every pass, outside any transaction. Calls for one session can overlap when
+/// two workers erase it, so both functions must allow that.
 pub type Eraser {
   Eraser(
     remove: fn(String) -> Result(Nil, StorageError),
@@ -719,6 +720,9 @@ pub fn erasure_status(
   }
 }
 
+// When the session was completed, exact enough to tell two completions apart.
+const finish_micros = "(extract(epoch FROM reconciled_at)*1000000)::bigint"
+
 /// Idempotently erase a fenced session and report its definitive state. Each
 /// pass first lists the session's object keys, and asks the host, through
 /// `eraser.quiesced`, about every attempt that might still publish. Keys owned
@@ -737,12 +741,20 @@ pub fn erase(
   id: String,
 ) -> Result(Erasure, Error) {
   use _ <- result.try(begin_pass(db, id))
-  use state <- result.try(erasure_status(db, id))
-  case state {
-    None -> Error(Conflict)
-    Some(before) -> {
+  use fences <- result.try(
+    pog.query(
+      "SELECT "
+      <> finish_micros
+      <> " FROM retrace_tombstones WHERE session_id=$1",
+    )
+    |> pog.parameter(pog.text(id))
+    |> select(decode.field(0, decode.optional(decode.int), decode.success), db),
+  )
+  case fences {
+    [] -> Error(Conflict)
+    [finish, ..] -> {
       use _ <- result.try(ask_host(db, eraser, id))
-      let repeated = before == Erased
+      let repeated = finish != None
       use keys <- result.try(
         pog.query(
           "SELECT object_key FROM retrace_deletion_objects d WHERE d.session_id=$1 AND ($2 OR d.deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM retrace_write_attempts a WHERE a.session_id=d.session_id AND a.object_key=d.object_key AND a.state IN ('in_flight','failed')) ORDER BY random() LIMIT 8",
@@ -760,7 +772,7 @@ pub fn erase(
         // Nothing was written, so a completed session stays completed.
         True, Error(error) -> Error(Storage(error))
         _, _ -> {
-          use state <- result.try(mark_deleted(db, id, deleted, repeated))
+          use state <- result.try(mark_deleted(db, id, deleted, finish))
           outcome |> result.replace(state) |> result.map_error(Storage)
         }
       }
@@ -798,22 +810,22 @@ fn mark_deleted(
   db: pog.Connection,
   id: String,
   deleted: List(String),
-  repeated: Bool,
+  finish: Option(Int),
 ) -> Result(Erasure, Error) {
   use tx <- transaction(db)
   use _ <- result.try(lock_session(tx, id))
-  // A repeat pass over a completed session starts its deletions over.
-  use _ <- result.try(case repeated {
-    False -> Ok(Nil)
-    True ->
-      [
-        "UPDATE retrace_deletion_objects SET deleted_at=NULL WHERE session_id=$1 AND EXISTS (SELECT 1 FROM retrace_tombstones WHERE session_id=$1 AND reconciled_at IS NOT NULL)",
-        "UPDATE retrace_tombstones SET reconciled_at=NULL WHERE session_id=$1",
-      ]
-      |> list.try_each(fn(sql) {
-        pog.query(sql) |> pog.parameter(pog.text(id)) |> run(tx)
-      })
-  })
+  // A repeat of a completed session starts its deletions over, unless another
+  // repeat has completed it since this pass began.
+  use _ <- result.try(
+    pog.query(
+      "WITH reopened AS (UPDATE retrace_tombstones SET reconciled_at=NULL WHERE session_id=$1 AND "
+      <> finish_micros
+      <> "=$2 RETURNING session_id) UPDATE retrace_deletion_objects SET deleted_at=NULL WHERE session_id IN (SELECT session_id FROM reopened)",
+    )
+    |> pog.parameter(pog.text(id))
+    |> pog.parameter(pog.nullable(pog.int, finish))
+    |> run(tx),
+  )
   use _ <- result.try(
     pog.query(
       "UPDATE retrace_deletion_objects SET deleted_at=now() WHERE session_id=$1 AND object_key=ANY($2)",

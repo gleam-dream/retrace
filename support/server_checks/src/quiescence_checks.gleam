@@ -98,13 +98,14 @@ pub fn run(db: pog.Connection) -> Nil {
   new_fences_do_not_starve_a_failed_session(db)
   every_kind_of_session_gets_its_turn(db)
   outage_leaves_finished_erasures_finished(db)
+  slow_repeat_leaves_a_newer_finish(db)
   fence_from_an_older_view_loses_no_object(db)
   key_missing_from_a_finished_erasure_is_found(db)
   accept_from_an_older_view_is_erased(db)
   database_default_isolation_admits_no_late_upload(db)
   restricted_runtime_role(db)
   io.println(
-    "PASS uncertain PUT keeps erasure incomplete until the host proves quiescence, dead and paused workers, multiple attempts and keys, failed deletion that delays only its own object, slow failures that lose nothing, a bounded pass, two workers on one session, a failed session that keeps its turn, finished erasures that an outage leaves finished, host transactions with an older view, a missing key found again, idempotence, caller rollback, a worker paused after admission, host policy over time since failure, floored elapsed time, refusal of a legacy schema and a restricted runtime role",
+    "PASS uncertain PUT keeps erasure incomplete until the host proves quiescence, dead and paused workers, multiple attempts and keys, failed deletion that delays only its own object, slow failures that lose nothing, a bounded pass, two workers on one session, a failed session that keeps its turn, finished erasures that an outage or a slow repeat leaves finished, host transactions with an older view, a missing key found again, idempotence, caller rollback, a worker paused after admission, host policy over time since failure, floored elapsed time, refusal of a legacy schema and a restricted runtime role",
   )
 }
 
@@ -837,6 +838,32 @@ fn outage_leaves_finished_erasures_finished(db: pog.Connection) -> Nil {
   opened.erase(db, repeating, id)
   assert list.length(list.unique(received(again, []))) == 10
   assert server.erase(db, repeating, "never-fenced") == Error(server.Conflict)
+}
+
+// A slow repeat that ends after another repeat finished must not reopen the
+// session, also with more objects than one pass takes.
+fn slow_repeat_leaves_a_newer_finish(db: pog.Connection) -> Nil {
+  let id = fenced_with(db, "slow-repeat", 10)
+  let quick = unproven(provider())
+  opened.erase(db, quick, id)
+  let first = process.new_subject()
+  process.send(first, Nil)
+  let slow =
+    server.Eraser(
+      fn(_) {
+        case process.receive(first, 0) {
+          Ok(_) -> {
+            assert server.erase(db, quick, id) == Ok(server.Erasing)
+            opened.erase(db, quick, id)
+          }
+          Error(_) -> Nil
+        }
+        Ok(Nil)
+      },
+      fn(_) { server.MayPublish },
+    )
+  assert server.erase(db, slow, id) == Ok(server.Erased)
+  assert server.erasure_status(db, id) == Ok(Some(server.Erased))
 }
 
 /// Run a host transaction whose view of the database is older than `meanwhile`.

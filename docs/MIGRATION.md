@@ -296,6 +296,10 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   each erasure pass does. A worker of 0.2.0 or earlier would find no key for such a session and
   report `Erased` without deleting its objects. If that happened, a repeat by a new worker finds them
   through their upload records and reports `Erasing` until they are gone. `migrate` is not needed.
+- **`quiesced` can run twice at the same time for one session.** Erasure used to call it under the
+  session lock. Now it holds no lock, so two workers that erase the same session can both ask. If
+  your function relied on one call at a time, for example to write its own record, make it safe to
+  repeat and to overlap. `remove` can overlap in the same way.
 
 ## Core (`retrace`)
 
