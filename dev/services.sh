@@ -2,7 +2,7 @@
 # Repository-owned local development services. No existing database is touched.
 set -euo pipefail
 project_root=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-service_root="${RETRACE_DATA_DIR:-$project_root/.local}"
+service_root="$project_root/.local"
 mkdir -p "$service_root/seaweed" "$service_root/logs"
 export PGHOST=127.0.0.1 PGPORT="${PGPORT:-5547}" PGUSER=retrace PGDATABASE=retrace
 export DATABASE_URL="postgres://retrace@127.0.0.1:$PGPORT/retrace"
@@ -35,7 +35,6 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 kill -0 "$object_pid" || { tail -30 "$service_root/logs/seaweed.log"; exit 1; }
-if [[ "${1:-}" = "--" ]]; then shift; "$@"; exit; fi
 cd "$project_root/support/collector"
 gleam run &
 collector_pid=$!
