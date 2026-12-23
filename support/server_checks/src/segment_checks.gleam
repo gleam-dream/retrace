@@ -426,6 +426,7 @@ fn archival_takes_turns(
   let later = one_batch(db, "later")
   let assert Ok(True) = server.archive_segment_next(db, store, 0)
   assert pending(db, "failed") == 0 && pending(db, "later") == 1
+  held_session_does_not_block(db, store)
   let refused = one_batch(db, "refused")
   let damaged = one_batch(db, "damaged")
   let healthy = [one_batch(db, "healthy"), one_batch(db, "healthy")]
@@ -447,6 +448,32 @@ fn archival_takes_turns(
   let assert Ok(True) = server.archive_segment_next(db, store, 3600)
   assert pending(db, "refused") == 0
   erase_all(db, root, [failed, later, refused, damaged, ..healthy])
+}
+
+// A host transaction that is still admitting a batch holds its session, not the
+// archive worker.
+fn held_session_does_not_block(
+  db: pog.Connection,
+  store: server.ObjectStore,
+) -> Nil {
+  drain(db, store)
+  let grant = opened.grant(db, "held")
+  let assert Ok(#(recorder, _)) = retrace.start(wire.origin(grant.session), "0")
+  let #(recorder, _) = opened.append(db, grant, recorder, 1, 1, "1")
+  let checkpoint = retrace.checkpoint(recorder, "1")
+  let assert Ok(#(_, entry)) =
+    retrace.record(recorder, wire.Event("Add", "1"), 5)
+  let next =
+    wire.Upload(grant.token, wire.Batch(grant.session, checkpoint, [entry]))
+  let assert Error(pog.TransactionRolledBack(Nil)) =
+    pog.transaction(db, fn(tx) {
+      let assert Ok(_) = server.accept_in_transaction(tx, next)
+      assert server.archive_segment_next(db, store, 0) == Ok(False)
+      assert server.archive_next(db, store) == Ok(False)
+      Error(Nil)
+    })
+  assert server.archive_segment_next(db, store, 0) == Ok(True)
+  Nil
 }
 
 fn batch_archival_takes_turns(
@@ -496,12 +523,22 @@ fn reclaim_takes_turns(
     list.map(list.repeat(Nil, 4), fn(_) {
       server.reclaim_next(db, remove, 86_400)
     })
+  // Keys retired after the failed try do not go ahead of the retry.
+  let later = opened.grant(db, "reclaim-later")
+  let assert Ok(#(recorder, _)) = retrace.start(wire.origin(later.session), "0")
+  let _ = opened.append(db, later, recorder, 10, 1, "1")
+  list.each(list.repeat(Nil, 10), fn(_) {
+    let assert Ok(True) = server.archive_next(db, store)
+  })
+  let assert Ok(True) = server.archive_segment_next(db, store, 0)
+  let assert Error(server.Storage(server.Unavailable)) =
+    server.reclaim_next(db, remove, 86_400)
   assert list.contains(results, Error(server.Storage(server.Unavailable)))
   // Only the current segment and the undeletable key are left.
   assert list.length(keys(root, id)) == 2
   reclaim(db, root)
   assert list.length(keys(root, id)) == 1
-  erase_all(db, root, [id])
+  erase_all(db, root, [id, later.session.id])
 }
 
 fn one_batch(db: pog.Connection, label: String) -> String {

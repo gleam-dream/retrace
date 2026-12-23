@@ -6,6 +6,7 @@
 import envoy
 import gleam/dynamic/decode
 import gleam/erlang/process
+import gleam/int
 import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
@@ -373,6 +374,16 @@ fn failed_deletion_delays_only_its_session(db: pog.Connection) -> Nil {
   assert list.map(healthy, server.erasure_status(db, _))
     == [Ok(Some(server.Erased)), Ok(Some(server.Erased))]
   let assert Ok(Some(server.Erasing)) = server.erasure_status(db, undeletable)
+  // Nor may a steady stream of new fences keep the failed session from its turn.
+  let retries =
+    list.repeat(Nil, 30)
+    |> list.index_map(fn(_, index) {
+      let assert Ok(_) = server.fence(db, "new-fence-" <> int.to_string(index))
+      server.erase_next(db, refusing, 3600)
+    })
+    |> list.count(fn(result) { result != Ok(None) && is_failure(result) })
+  assert retries > 1
+  held_session_is_skipped(db, provider, undeletable)
   opened.erase(db, unproven(provider), undeletable)
   assert objects(provider) == []
   Nil
@@ -592,5 +603,42 @@ fn restricted_runtime_role(db: pog.Connection) -> Nil {
   let assert Ok(_) = server.fence(runtime, session.id)
   opened.erase(runtime, proven(provider), session.id)
   assert objects(provider) == []
+  Nil
+}
+
+fn is_failure(result: Result(a, server.Error)) -> Bool {
+  case result {
+    Error(server.Storage(server.Unavailable)) -> True
+    _ -> False
+  }
+}
+
+// While one worker erases a session, another takes a different one.
+fn held_session_is_skipped(
+  db: pog.Connection,
+  provider: Provider,
+  id: String,
+) -> Nil {
+  let entered = process.new_subject()
+  let done = process.new_subject()
+  let pausing =
+    server.Eraser(
+      fn(_) {
+        opened.pause(entered)
+        Error(server.Unavailable)
+      },
+      fn(_) { server.MayPublish },
+    )
+  let _ =
+    process.spawn(fn() { process.send(done, server.erase(db, pausing, id)) })
+  let assert Ok(release) = process.receive(entered, 3000)
+  let taken =
+    list.map(list.repeat(Nil, 20), fn(_) {
+      let assert Ok(next) = server.erase_next(db, unproven(provider), 3600)
+      option.map(next, fn(next) { next.0 })
+    })
+  assert !list.contains(taken, Some(id))
+  process.send(release, Nil)
+  let assert Ok(Error(_)) = process.receive(done, 3000)
   Nil
 }
