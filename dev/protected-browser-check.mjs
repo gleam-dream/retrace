@@ -98,6 +98,20 @@ test("protected replay preserves decisions when seeking and has no live capabili
     expect(body).not.toContain("§");
     expect(body).not.toContain("PRIVATE-BROWSER-SENTINEL-8da2");
   }
+  // A page the browser hides and later restores, as Back does, keeps recording.
+  // Delivery is settled first, because leaving hands over unacknowledged batches again.
+  await expect(
+    page.getByRole("status", { name: "Recording delivery" }),
+  ).toHaveText("All saved entries delivered");
+  await page.evaluate(() => {
+    for (const type of ["pagehide", "pageshow"])
+      dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
+  });
+  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+  await expect.poll(() => uploaded.length).toBe(9);
+  await expect(
+    page.getByRole("status", { name: "Recording delivery" }),
+  ).toHaveText("All saved entries delivered");
   // Shut down the live application before measuring historical behavior.
   await page.goto("about:blank");
   const frame = await context.newPage();
