@@ -90,9 +90,12 @@ pub fn run(db: pog.Connection) -> Nil {
   directory_quiescence_follows_returned_failures()
   elapsed_time_is_floored(db)
   legacy_schema_is_refused(db)
+  failed_objects_delay_only_themselves(db)
+  new_fences_do_not_starve_a_failed_session(db)
+  outage_leaves_finished_erasures_finished(db)
   restricted_runtime_role(db)
   io.println(
-    "PASS uncertain PUT keeps erasure incomplete until the host proves quiescence, dead and paused workers, multiple attempts and keys, failed deletion that delays only its own session, idempotence, caller rollback, a worker paused after admission, host policy over time since failure, floored elapsed time, refusal of a legacy schema and a restricted runtime role",
+    "PASS uncertain PUT keeps erasure incomplete until the host proves quiescence, dead and paused workers, multiple attempts and keys, failed deletion that delays only its own object, a failed session that keeps its turn, finished erasures that an outage leaves finished, idempotence, caller rollback, a worker paused after admission, host policy over time since failure, floored elapsed time, refusal of a legacy schema and a restricted runtime role",
   )
 }
 
@@ -556,6 +559,111 @@ fn legacy_schema_is_refused(db: pog.Connection) -> Nil {
       Error(Nil)
     })
   Nil
+}
+
+// A fenced session whose chunks list this many object keys.
+fn fenced_with(db: pog.Connection, label: String, objects: Int) -> String {
+  let grant = opened.grant(db, label)
+  let assert Ok(#(recorder, _)) = retrace.start(wire.origin(grant.session), "0")
+  let _ = opened.append(db, grant, recorder, objects, 1, "1")
+  let assert Ok(_) = server.fence(db, grant.session.id)
+  grant.session.id
+}
+
+fn deleted_keys(db: pog.Connection, id: String) -> List(String) {
+  let assert Ok(returned) =
+    pog.query(
+      "SELECT object_key FROM retrace_deletion_objects WHERE session_id=$1 AND deleted_at IS NOT NULL",
+    )
+    |> pog.parameter(pog.text(id))
+    |> pog.returning(decode.field(0, decode.string, decode.success))
+    |> pog.execute(db)
+  returned.rows
+}
+
+// More undeletable objects than one pass takes, and an upload of unknown
+// outcome: every other object still goes, and the host's proof is kept.
+fn failed_objects_delay_only_themselves(db: pog.Connection) -> Nil {
+  let provider = provider()
+  let #(wire.Grant(session:, ..), _) = admitted(db, "uncertain-upload")
+  let assert Error(server.Storage(server.Unavailable)) =
+    server.archive_segment_next(db, uncertain(provider), 0)
+  let assert Ok(_) = server.fence(db, session.id)
+  let refusing =
+    server.Eraser(
+      fn(_) { Error(server.Unavailable) },
+      proven(provider).quiesced,
+    )
+  let assert Error(server.Storage(server.Unavailable)) =
+    server.erase(db, refusing, session.id)
+  let assert [server.WriteAttempt(state: server.Quiesced, ..)] =
+    attempts(db, session.id)
+  opened.erase(db, proven(provider), session.id)
+
+  let id = fenced_with(db, "undeletable-objects", 20)
+  let assert Ok(keys) =
+    pog.query(
+      "SELECT object_key FROM retrace_deletion_objects WHERE session_id=$1 ORDER BY object_key",
+    )
+    |> pog.parameter(pog.text(id))
+    |> pog.returning(decode.field(0, decode.string, decode.success))
+    |> pog.execute(db)
+  let bad = list.take(keys.rows, 9)
+  let eraser =
+    server.Eraser(
+      fn(key) {
+        case list.contains(bad, key) {
+          True -> Error(server.Unavailable)
+          False -> Ok(Nil)
+        }
+      },
+      fn(_) { server.MayPublish },
+    )
+  list.each(list.repeat(Nil, 60), fn(_) { server.erase(db, eraser, id) })
+  assert list.sort(deleted_keys(db, id), string.compare)
+    == list.drop(keys.rows, 9)
+  opened.erase(db, unproven(provider), id)
+}
+
+fn new_fences_do_not_starve_a_failed_session(db: pog.Connection) -> Nil {
+  let id = fenced_with(db, "failed-session", 1)
+  let turns = process.new_subject()
+  let eraser =
+    server.Eraser(
+      fn(key) {
+        case string.contains(key, id) {
+          True -> {
+            process.send(turns, Nil)
+            Error(server.Unavailable)
+          }
+          False -> Ok(Nil)
+        }
+      },
+      fn(_) { server.MayPublish },
+    )
+  let assert Error(_) = server.erase(db, eraser, id)
+  let assert Ok(Nil) = process.receive(turns, 0)
+  list.each(list.repeat(Nil, 30), fn(_) {
+    let _ = fenced_with(db, "new-request", 1)
+    server.erase_next(db, eraser, 3600)
+  })
+  assert process.receive(turns, 0) == Ok(Nil)
+  assert process.receive(turns, 0) == Ok(Nil)
+  opened.erase(db, unproven(provider()), id)
+}
+
+// The repeat deletes of a finished session fail during an outage. That must not
+// reopen the deletion request.
+fn outage_leaves_finished_erasures_finished(db: pog.Connection) -> Nil {
+  let id = fenced_with(db, "finished", 3)
+  opened.erase(db, unproven(provider()), id)
+  let down =
+    server.Eraser(fn(_) { Error(server.Unavailable) }, fn(_) {
+      server.MayPublish
+    })
+  let assert Error(server.Storage(server.Unavailable)) =
+    server.erase(db, down, id)
+  assert server.erasure_status(db, id) == Ok(Some(server.Erased))
 }
 
 // The documented runtime privileges are enough, and the attempt sequence is
