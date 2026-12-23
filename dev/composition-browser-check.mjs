@@ -4,6 +4,7 @@ import {
   expect,
 } from "../examples/advanced/node_modules/@playwright/test/index.mjs";
 import { mkdir } from "node:fs/promises";
+import { developmentBuild } from "../examples/advanced/dev/identity.mjs";
 await mkdir(".artifacts/composition-check", { recursive: true });
 test.use({ viewport: { width: 430, height: 932 } });
 test("composition-browser-check", async ({ browser, context, page }) => {
@@ -62,16 +63,19 @@ test("composition-browser-check", async ({ browser, context, page }) => {
   await expect(page.getByRole("alert")).toContainText(
     "artifact for this build is unavailable",
   );
-  await page.evaluate((id) => {
-    const key = `retrace:advanced:archive:${id}`,
-      rows = JSON.parse(localStorage.getItem(key));
-    for (const n of Object.keys(rows)) {
-      const b = JSON.parse(rows[n]);
-      b.session.build = "membership-screen-v2-dev";
-      rows[n] = JSON.stringify(b);
-    }
-    localStorage.setItem(key, JSON.stringify(rows));
-  }, id);
+  await page.evaluate(
+    ([id, build]) => {
+      const key = `retrace:advanced:archive:${id}`,
+        rows = JSON.parse(localStorage.getItem(key));
+      for (const n of Object.keys(rows)) {
+        const b = JSON.parse(rows[n]);
+        b.session.build = build;
+        rows[n] = JSON.stringify(b);
+      }
+      localStorage.setItem(key, JSON.stringify(rows));
+    },
+    [id, developmentBuild],
+  );
   await page.getByRole("button", { name: "Reload recording" }).click();
   await expect(
     page.getByRole("button", { name: /Recorded unchanged state.*#2/ }),
