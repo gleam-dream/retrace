@@ -285,6 +285,14 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   0.1.x clients drain before the host upgrade where those recordings matter.
 - **Browser storage** needs no migration: the IndexedDB schema is unchanged.
 
+## After 0.2.0 (`retrace_server`, not yet released)
+
+- **A damaged stored batch is `CorruptArchive`.** `read` and `read_concurrent` returned
+  `InvalidBatch` for a stored batch that matches its digest but no longer validates. They now
+  return `CorruptArchive`, as for other damage, and the collector answers `503` instead of `400`.
+  `InvalidBatch` only describes what a caller sent. A host that handles it when reading should
+  handle `CorruptArchive` instead.
+
 ## Core (`retrace`)
 
 `retrace` 0.2.0 only adds to `retrace/wire`: `Metadata`, `Grant`, `Upload`,
