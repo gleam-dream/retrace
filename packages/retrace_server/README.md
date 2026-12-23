@@ -87,7 +87,8 @@ timeout abandons the wait, not the request. `directory.quiesced` proves a `Faile
 finishes inside the calling process, and leaves an `InFlight` one unproven.
 
 `erase_next` takes the session that waited longest. When its pass fails, for example because one object cannot
-be deleted, the call returns the error and the next call takes another session, so keep calling after an error.
+be deleted, the other objects of the pass stay deleted, the call returns the error and the next call takes another
+session, so keep calling after an error. An error never reopens a finished erasure.
 
 `erase` and `erase_next` return the typed `Erasure`, and `reconciled_at` is set only on `Erased`;
 `erasure_status` reads it later. A host that proves nothing leaves the session `AwaitingWriters`, which is

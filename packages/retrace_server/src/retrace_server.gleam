@@ -685,7 +685,9 @@ pub fn erasure_status(
 /// pass first asks the host, through `eraser.quiesced`, about every attempt that
 /// might still publish. Keys owned by an attempt not yet proven quiescent are
 /// never deleted or counted as done, and the result is `AwaitingWriters`. Each
-/// pass deletes at most 8 keys; recording rows are cleared and the tombstone is
+/// pass tries at most 8 keys, chosen at random so that keys that keep failing
+/// cannot hold back the others. A pass with a failed key keeps what succeeded
+/// and returns the first error; recording rows are cleared and the tombstone is
 /// marked reconciled only once every attempt is completed or quiescent and every
 /// key deleted.
 /// Repeating a completed session deletes its retained keys again, which also
@@ -695,13 +697,15 @@ pub fn erase(
   eraser: Eraser,
   id: String,
 ) -> Result(Erasure, Error) {
-  transaction(db, fn(tx) {
+  use #(state, outcome) <- result.try({
+    use tx <- transaction(db)
     use _ <- result.try(lock_session(tx, id))
     use _ <- result.try(case require_live(tx, id) {
       Error(Deleted) -> Ok(Nil)
       Ok(_) -> Error(Conflict)
       Error(error) -> Error(error)
     })
+    use finished <- result.try(erasure_status(tx, id))
     // A completed tombstone is deliberately swept again; an unfinished one
     // resumes its durable per-object cursor. Every pass handles at most 8 keys.
     use _ <- result.try(
@@ -721,22 +725,29 @@ pub fn erase(
     use _ <- result.try(ask_host(tx, eraser, id))
     use keys <- result.try(
       pog.query(
-        "SELECT object_key FROM retrace_deletion_objects d WHERE d.session_id=$1 AND d.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM retrace_write_attempts a WHERE a.session_id=d.session_id AND a.object_key=d.object_key AND a.state IN ('in_flight','failed')) ORDER BY object_key LIMIT 8",
+        "SELECT object_key FROM retrace_deletion_objects d WHERE d.session_id=$1 AND d.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM retrace_write_attempts a WHERE a.session_id=d.session_id AND a.object_key=d.object_key AND a.state IN ('in_flight','failed')) ORDER BY random() LIMIT 8",
       )
       |> pog.parameter(pog.text(id))
       |> select(decode.field(0, decode.string, decode.success), tx),
     )
-    use _ <- result.try(
-      list.try_each(keys, fn(key) {
-        use _ <- result.try(eraser.remove(key) |> result.map_error(Storage))
-        pog.query(
-          "UPDATE retrace_deletion_objects SET deleted_at=now() WHERE session_id=$1 AND object_key=$2",
-        )
-        |> pog.parameter(pog.text(id))
-        |> pog.parameter(pog.text(key))
-        |> run(tx)
+    use outcomes <- result.try(
+      list.try_map(keys, fn(key) {
+        case eraser.remove(key) {
+          Ok(_) ->
+            pog.query(
+              "UPDATE retrace_deletion_objects SET deleted_at=now() WHERE session_id=$1 AND object_key=$2",
+            )
+            |> pog.parameter(pog.text(id))
+            |> pog.parameter(pog.text(key))
+            |> run(tx)
+            |> result.map(Ok)
+          // Rolling back keeps a completed session completed.
+          Error(error) if finished == Some(Erased) -> Error(Storage(error))
+          Error(error) -> Ok(Error(Storage(error)))
+        }
       }),
     )
+    let outcome = result.all(outcomes)
     use unresolved <- result.try(count(tx, unresolved_count, id))
     use remaining <- result.try(count(
       tx,
@@ -761,17 +772,18 @@ pub fn erase(
         )
         |> pog.parameter(pog.text(id))
         |> run(tx)
-        |> result.replace(Erased)
+        |> result.replace(#(Erased, outcome))
       }
-      0, _ -> Ok(Erasing)
-      waiting, _ -> Ok(AwaitingWriters(waiting))
+      0, _ -> Ok(#(Erasing, outcome))
+      waiting, _ -> Ok(#(AwaitingWriters(waiting), outcome))
     }
   })
+  result.replace(outcome, state)
 }
 
-/// Advance the least recently checked unfinished tombstone, or one completed
-/// longer ago than `interval_seconds`, and report its erasure state. `None`
-/// means no tombstone is due.
+/// Advance the unfinished tombstone that waited longest since its fence or its
+/// last check, or one completed longer ago than `interval_seconds`, and report
+/// its erasure state. `None` means no tombstone is due.
 pub fn erase_next(
   db: pog.Connection,
   eraser: Eraser,
@@ -781,7 +793,7 @@ pub fn erase_next(
   // session behind all the others instead of being picked again.
   use rows <- result.try(
     pog.query(
-      "UPDATE retrace_tombstones SET checked_at=clock_timestamp() WHERE session_id=(SELECT session_id FROM retrace_tombstones WHERE reconciled_at IS NULL OR reconciled_at < now() - ($1 * interval '1 second') ORDER BY checked_at NULLS FIRST, fenced_at LIMIT 1) RETURNING session_id",
+      "UPDATE retrace_tombstones SET checked_at=clock_timestamp() WHERE session_id=(SELECT session_id FROM retrace_tombstones WHERE reconciled_at IS NULL OR reconciled_at < now() - ($1 * interval '1 second') ORDER BY greatest(checked_at,fenced_at) LIMIT 1) RETURNING session_id",
     )
     |> pog.parameter(pog.int(int.max(interval_seconds, 1)))
     |> select(decode.field(0, decode.string, decode.success), db),
