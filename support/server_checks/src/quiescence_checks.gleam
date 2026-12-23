@@ -89,7 +89,18 @@ pub fn run(db: pog.Connection) -> Nil {
   paused_after_admission(db)
   directory_quiescence_follows_returned_failures()
   elapsed_time_is_floored(db)
-  deletion_from_before_attempts_finishes(db)
+  deletion_from_before_attempts_finishes(db, [], 1)
+  // Later versions, still without a record of uploads, also had segments: one
+  // planned with an unknown upload, and one that a newer segment replaced.
+  deletion_from_before_attempts_finishes(
+    db,
+    [
+      "ALTER TABLE retrace_chunks ADD COLUMN archive_format smallint NOT NULL DEFAULT 1 CHECK(archive_format IN (1,2))",
+      "CREATE TABLE retrace_archive_objects (object_key text PRIMARY KEY, session_id text NOT NULL REFERENCES retrace_sessions(id), start_sequence bigint NOT NULL, end_sequence bigint NOT NULL, digest text NOT NULL, state text NOT NULL CHECK(state IN ('planned','current','retired')), payload text, created_at timestamptz NOT NULL DEFAULT now(), last_deleted_at timestamptz, CHECK(end_sequence>start_sequence), CHECK((state='planned')=(payload IS NOT NULL)))",
+      "INSERT INTO retrace_archive_objects VALUES('planned-key','kept',0,1,'d','planned','recording'),('replaced-key','kept',0,1,'d','retired',NULL)",
+    ],
+    3,
+  )
   restricted_runtime_role(db)
   io.println(
     "PASS uncertain PUT keeps erasure incomplete until the host proves quiescence, dead and paused workers, multiple attempts and keys, failed deletion that delays only its own session, idempotence, caller rollback, a worker paused after admission, host policy over time since failure, floored elapsed time, a deletion begun before write attempts existed and a restricted runtime role",
@@ -531,7 +542,11 @@ fn elapsed_time_is_floored(db: pog.Connection) -> Nil {
 // A version from before 0.1.0 created these tables and recorded no uploads. A
 // deletion it began, or reported finished, must wait for the host's word on the
 // uploads nobody recorded, and then finish.
-fn deletion_from_before_attempts_finishes(db: pog.Connection) -> Nil {
+fn deletion_from_before_attempts_finishes(
+  db: pog.Connection,
+  segments: List(String),
+  kept_keys: Int,
+) -> Nil {
   let assert Ok(_) =
     pog.query("CREATE SCHEMA before_attempts") |> pog.execute(db)
   let assert Ok(url) = envoy.get("DATABASE_URL")
@@ -556,6 +571,7 @@ fn deletion_from_before_attempts_finishes(db: pog.Connection) -> Nil {
       "INSERT INTO retrace_deletion_objects VALUES('reported','reported-key',now())",
       "INSERT INTO retrace_sessions(id,user_ref,metadata,sequence) VALUES('kept','u','{}',1)",
       "INSERT INTO retrace_chunks VALUES('kept',0,1,NULL,'d','kept-key')",
+      ..segments
     ],
     fn(sql) {
       let assert Ok(_) = pog.query(sql) |> pog.execute(old)
@@ -588,11 +604,14 @@ fn deletion_from_before_attempts_finishes(db: pog.Connection) -> Nil {
       == Ok(server.Erased)
     assert process.receive(removed, 0) == Ok(key)
   })
-  // The live session's upload is open too. A second migrate adds nothing.
+  // A second migrate adds nothing and reopens nothing.
   let assert Ok(Nil) = server.migrate(old)
-  let assert [server.WriteAttempt(state: server.InFlight, ..)] =
-    attempts(old, "kept")
   assert server.erasure_status(old, "reported") == Ok(Some(server.Erased))
+  // A recording that was still live is deleted later: its uploads are open too.
+  let assert Ok(Nil) = server.fence(old, "kept")
+  assert erase("kept", server.MayPublish)
+    == Ok(server.AwaitingWriters(kept_keys))
+  assert process.receive(removed, 0) == Error(Nil)
   let assert Ok(_) =
     pog.query("DROP SCHEMA before_attempts CASCADE") |> pog.execute(db)
   Nil
