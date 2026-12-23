@@ -6,7 +6,7 @@ service_root="$project_root/.local"
 mkdir -p "$service_root/seaweed" "$service_root/logs"
 export PGHOST=127.0.0.1 PGPORT="${PGPORT:-5547}" PGUSER=retrace PGDATABASE=retrace
 export DATABASE_URL="postgres://retrace@127.0.0.1:$PGPORT/retrace"
-export RETRACE_PORT="${RETRACE_PORT:-4417}" S3_PORT="${S3_PORT:-8337}"
+export S3_PORT="${S3_PORT:-8337}"
 export S3_HOST=127.0.0.1 S3_BUCKET=retrace S3_ACCESS_KEY=retrace-local S3_SECRET_KEY=retrace-local-development-only
 if [[ ! -f "$service_root/postgres/PG_VERSION" ]]; then
   initdb -D "$service_root/postgres" --username=retrace --auth-local=trust --auth-host=trust >/dev/null

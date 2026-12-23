@@ -219,7 +219,7 @@ pub fn main() -> Nil {
   let assert Ok(_) =
     mist.new(handler(access, db, store))
     |> mist.bind("127.0.0.1")
-    |> mist.port(number("RETRACE_PORT", 4417))
+    |> mist.port(4417)
     |> mist.start
   io.println(
     "Retrace collector listening on loopback; local development routes only",

@@ -1,5 +1,5 @@
 // Explicit real-browser gate: npm ci in examples/advanced first, then
-// npm --prefix examples/advanced test -- opaque-frame-check
+// CHROME_BIN=/path/to/chrome npm --prefix examples/advanced test -- opaque-frame-check
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";

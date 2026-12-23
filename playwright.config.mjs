@@ -7,4 +7,9 @@ export default defineConfig({
   timeout: 60000,
   reporter: "list",
   outputDir: ".artifacts/playwright",
+  use: {
+    launchOptions: process.env.CHROME_BIN
+      ? { executablePath: process.env.CHROME_BIN }
+      : {},
+  },
 });
