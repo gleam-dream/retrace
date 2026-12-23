@@ -136,9 +136,7 @@ fn race_check(
   let blocking =
     server.ObjectStore(
       fn(key, bytes) {
-        let release = process.new_subject()
-        process.send(entered, release)
-        let assert Ok(Nil) = process.receive(release, 3000)
+        opened.pause(entered)
         store.put(key, bytes)
       },
       store.get,
@@ -176,35 +174,10 @@ fn bounded_check(
   let grant = opened.grant(db, "example")
   let session = grant.session
   let assert Ok(#(recorder, _)) = retrace.start(wire.origin(session), "0")
-  append_batches(db, grant, recorder, 9)
+  let _ = opened.append(db, grant, recorder, 9, 1, "1")
   let assert Ok(_) = server.fence(db, session.id)
   let eraser = server.Eraser(remove, fn(_) { server.MayPublish })
   let assert Ok(server.Erasing) = server.erase(db, eraser, session.id)
   let assert Ok(server.Erased) = server.erase(db, eraser, session.id)
   Nil
-}
-
-fn append_batches(
-  db: pog.Connection,
-  grant: wire.Grant,
-  recorder: retrace.Recorder,
-  left: Int,
-) -> Nil {
-  case left {
-    0 -> Nil
-    _ -> {
-      let checkpoint = retrace.checkpoint(recorder, "0")
-      let assert Ok(#(next, entry)) =
-        retrace.record(recorder, wire.Event("Add", "1"), 5)
-      let assert Ok(_) =
-        server.accept(
-          db,
-          wire.Upload(
-            grant.token,
-            wire.Batch(grant.session, checkpoint, [entry]),
-          ),
-        )
-      append_batches(db, grant, next, left - 1)
-    }
-  }
 }

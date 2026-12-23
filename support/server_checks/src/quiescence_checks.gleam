@@ -101,14 +101,7 @@ fn admit(
   grant: wire.Grant,
   recorder: retrace.Recorder,
 ) -> retrace.Recorder {
-  let checkpoint = retrace.checkpoint(recorder, "0")
-  let assert Ok(#(next, entry)) =
-    retrace.record(recorder, wire.Event("Add", "1"), 5)
-  let assert Ok(_) =
-    server.accept(
-      db,
-      wire.Upload(grant.token, wire.Batch(grant.session, checkpoint, [entry])),
-    )
+  let #(next, _) = opened.append(db, grant, recorder, 1, 1, "1")
   next
 }
 
@@ -139,19 +132,6 @@ fn attempts(db: pog.Connection, id: String) -> List(server.WriteAttempt) {
   found
 }
 
-fn erase_until_erased(
-  db: pog.Connection,
-  eraser: server.Eraser,
-  id: String,
-) -> Nil {
-  let assert Ok(state) = server.erase(db, eraser, id)
-  case state {
-    server.Erased -> Nil
-    server.Erasing -> erase_until_erased(db, eraser, id)
-    server.AwaitingWriters(_) -> panic as "an unproven writer remains"
-  }
-}
-
 // The reproduced schedule: PUT fails while the provider retains it, a DELETE
 // succeeds, then the PUT publishes. Erasure must not have reported completion.
 fn regression(db: pog.Connection) -> Nil {
@@ -178,7 +158,7 @@ fn regression(db: pog.Connection) -> Nil {
     server.erasure_status(db, session.id)
   // The host later proves quiescence; the next pass records its basis and
   // deletes the late object.
-  erase_until_erased(db, proven(provider), session.id)
+  opened.erase(db, proven(provider), session.id)
   assert objects(provider) == []
   assert reconciled(db, session.id)
   let assert [
@@ -248,7 +228,7 @@ fn worker_dies_after_dispatch(db: pog.Connection) -> Nil {
   assert publish_pending(provider) == 1
   let assert Ok(server.AwaitingWriters(1)) =
     server.erase(db, unproven(provider), session.id)
-  erase_until_erased(db, proven(provider), session.id)
+  opened.erase(db, proven(provider), session.id)
   assert objects(provider) == []
   Nil
 }
@@ -336,7 +316,7 @@ fn multiple_attempts_and_keys(db: pog.Connection) -> Nil {
   let assert Ok(server.AwaitingWriters(1)) =
     server.erase(db, oldest_only, session.id)
   assert list.length(objects(provider)) == 1
-  erase_until_erased(db, proven(provider), session.id)
+  opened.erase(db, proven(provider), session.id)
   assert objects(provider) == []
   Nil
 }
@@ -355,7 +335,7 @@ fn failed_deletion_is_retryable(db: pog.Connection) -> Nil {
   assert !reconciled(db, session.id)
   let assert Ok(Some(server.Erasing)) = server.erasure_status(db, session.id)
   assert list.length(objects(provider)) == 1
-  erase_until_erased(db, unproven(provider), session.id)
+  opened.erase(db, unproven(provider), session.id)
   assert objects(provider) == []
   Nil
 }
@@ -366,7 +346,7 @@ fn idempotent_fence_and_erasure(db: pog.Connection) -> Nil {
   let assert Ok(True) = server.archive_segment_next(db, accepting(provider), 0)
   let assert Ok(_) = server.fence(db, session.id)
   let assert Ok(_) = server.fence(db, session.id)
-  erase_until_erased(db, unproven(provider), session.id)
+  opened.erase(db, unproven(provider), session.id)
   let assert Ok(_) = server.fence(db, session.id)
   let assert Ok(server.Erased) =
     server.erase(db, unproven(provider), session.id)
@@ -405,9 +385,7 @@ fn paused_after_admission(db: pog.Connection) -> Nil {
   let paused =
     server.ObjectStore(
       fn(key, bytes) {
-        let release = process.new_subject()
-        process.send(entered, release)
-        let assert Ok(Nil) = process.receive(release, 3000)
+        opened.pause(entered)
         pend(provider, key, bytes)
         Error(server.Unavailable)
       },
@@ -463,7 +441,7 @@ fn paused_after_admission(db: pog.Connection) -> Nil {
   let assert Ok(server.AwaitingWriters(1)) =
     server.erase(db, recipe(900), session.id)
   assert list.length(objects(provider)) == 1
-  erase_until_erased(db, recipe(0), session.id)
+  opened.erase(db, recipe(0), session.id)
   assert objects(provider) == []
   Nil
 }
@@ -508,7 +486,7 @@ fn elapsed_time_is_floored(db: pog.Connection) -> Nil {
   ] = attempts(db, session.id)
   // Leave no pending plan for the global archive worker of later checks.
   let assert Ok(_) = server.fence(db, session.id)
-  erase_until_erased(db, proven(provider), session.id)
+  opened.erase(db, proven(provider), session.id)
   Nil
 }
 
@@ -574,7 +552,7 @@ fn restricted_runtime_role(db: pog.Connection) -> Nil {
   let assert Ok(True) =
     server.archive_segment_next(runtime, accepting(provider), 0)
   let assert Ok(_) = server.fence(runtime, session.id)
-  erase_until_erased(runtime, proven(provider), session.id)
+  opened.erase(runtime, proven(provider), session.id)
   assert objects(provider) == []
   Nil
 }

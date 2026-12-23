@@ -1,7 +1,6 @@
 //// Segment lifecycle scenarios cross only the public API and filesystem store.
 
 import gleam/erlang/process
-import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
@@ -35,21 +34,17 @@ pub fn run(db: pog.Connection, store: server.ObjectStore, root: String) -> Nil {
   let grant = opened.grant(db, "segment-boundaries")
   let session = grant.session
   let assert Ok(#(recorder, _)) = retrace.start(wire.origin(session), "0")
-  let #(recorder, first) = append(db, grant, recorder, 999, 128, "1")
+  let #(recorder, first) = opened.append(db, grant, recorder, 999, 128, "1")
   let assert Ok(False) = server.archive_segment_next(db, store, 60)
   let assert Ok(True) = server.archive_segment_next(db, store, 0)
   reclaim(db, root)
   assert list.length(keys(root, session.id)) == 1
   let reads = counter()
-  let measured =
-    server.ObjectStore(store.put, fn(key) {
-      let _ = increment(reads)
-      store.get(key)
-    })
+  let measured = counting(store, reads)
   let assert Ok(restored) =
     server.read_concurrent(db, measured, session.id, 0, 16)
   assert restored == first && count(reads) == 1
-  let #(recorder, next) = append(db, grant, recorder, 1, 1, "1")
+  let #(recorder, next) = opened.append(db, grant, recorder, 1, 1, "1")
   // Missing a superseded object retries fresh authoritative pointers once.
   let swapped = counter()
   let swap_store =
@@ -67,16 +62,12 @@ pub fn run(db: pog.Connection, store: server.ObjectStore, root: String) -> Nil {
   let expected = list.append(first, next)
   assert restored == expected && count(swapped) == 2
   assert list.length(keys(root, session.id)) == 1
-  let #(_, last) = append(db, grant, recorder, 1, 1, "1")
+  let #(_, last) = opened.append(db, grant, recorder, 1, 1, "1")
   let assert Ok(True) = server.archive_segment_next(db, store, 0)
   reclaim(db, root)
   assert list.length(keys(root, session.id)) == 2
   let reads = counter()
-  let measured =
-    server.ObjectStore(store.put, fn(key) {
-      let _ = increment(reads)
-      store.get(key)
-    })
+  let measured = counting(store, reads)
   let assert Ok(restored) =
     server.read_concurrent(db, measured, session.id, 0, 16)
   assert restored == list.append(expected, last) && count(reads) == 2
@@ -101,44 +92,6 @@ pub fn run(db: pog.Connection, store: server.ObjectStore, root: String) -> Nil {
   )
 }
 
-fn append(
-  db: pog.Connection,
-  grant: wire.Grant,
-  recorder: retrace.Recorder,
-  remaining: Int,
-  size: Int,
-  payload: String,
-) -> #(retrace.Recorder, List(wire.Batch)) {
-  case remaining {
-    0 -> #(recorder, [])
-    _ -> {
-      let n = int.min(remaining, size)
-      let checkpoint = retrace.checkpoint(recorder, "0")
-      let #(next, entries) = record(recorder, n, payload)
-      let batch = wire.Batch(grant.session, checkpoint, entries)
-      let assert Ok(_) = server.accept(db, wire.Upload(grant.token, batch))
-      let #(last, tail) = append(db, grant, next, remaining - n, size, payload)
-      #(last, [batch, ..tail])
-    }
-  }
-}
-
-fn record(
-  recorder: retrace.Recorder,
-  remaining: Int,
-  payload: String,
-) -> #(retrace.Recorder, List(retrace.Entry(wire.Event))) {
-  case remaining {
-    0 -> #(recorder, [])
-    _ -> {
-      let assert Ok(#(next, entry)) =
-        retrace.record(recorder, wire.Event("Add", payload), 5)
-      let #(last, rest) = record(next, remaining - 1, payload)
-      #(last, [entry, ..rest])
-    }
-  }
-}
-
 fn drain(db: pog.Connection, store: server.ObjectStore) -> Nil {
   let assert Ok(work) = server.archive_segment_next(db, store, 0)
   case work {
@@ -156,17 +109,15 @@ fn reclaim(db: pog.Connection, root: String) -> Nil {
   }
 }
 
-fn erase(db: pog.Connection, root: String, id: String) -> Nil {
-  let eraser =
-    server.Eraser(fn(key) { directory.remove(root, key) }, fn(_) {
-      server.MayPublish
-    })
-  let assert Ok(state) = server.erase(db, eraser, id)
-  case state {
-    server.Erased -> Nil
-    server.Erasing -> erase(db, root, id)
-    server.AwaitingWriters(_) -> panic as "an unproven writer remains"
-  }
+fn eraser(root: String) -> server.Eraser {
+  server.Eraser(directory.remove(root, _), fn(_) { server.MayPublish })
+}
+
+fn counting(store: server.ObjectStore, reads: Counter) -> server.ObjectStore {
+  server.ObjectStore(store.put, fn(key) {
+    let _ = increment(reads)
+    store.get(key)
+  })
 }
 
 fn crossing_batch(
@@ -177,8 +128,8 @@ fn crossing_batch(
   let grant = opened.grant(db, "crossing-batch")
   let session = grant.session
   let assert Ok(#(recorder, _)) = retrace.start(wire.origin(session), "0")
-  let #(recorder, first) = append(db, grant, recorder, 999, 128, "1")
-  let #(_, tail) = append(db, grant, recorder, 128, 128, "1")
+  let #(recorder, first) = opened.append(db, grant, recorder, 999, 128, "1")
+  let #(_, tail) = opened.append(db, grant, recorder, 128, 128, "1")
   drain(db, store)
   reclaim(db, root)
   assert list.length(keys(root, session.id)) == 2
@@ -195,7 +146,7 @@ fn failed_publication(
   let grant = opened.grant(db, "failed-publication")
   let session = grant.session
   let assert Ok(#(recorder, _)) = retrace.start(wire.origin(session), "0")
-  let #(_, batches) = append(db, grant, recorder, 12, 1, "1")
+  let #(_, batches) = opened.append(db, grant, recorder, 12, 1, "1")
   let fail =
     server.ObjectStore(
       fn(key, bytes) {
@@ -244,15 +195,13 @@ fn concurrent_publication(
   let grant = opened.grant(db, "concurrent-publication")
   let session = grant.session
   let assert Ok(#(recorder, _)) = retrace.start(wire.origin(session), "0")
-  let #(_, _) = append(db, grant, recorder, 8, 1, "1")
+  let #(_, _) = opened.append(db, grant, recorder, 8, 1, "1")
   let entered = process.new_subject()
   let completed = process.new_subject()
   let blocking =
     server.ObjectStore(
       fn(key, bytes) {
-        let release = process.new_subject()
-        process.send(entered, release)
-        let assert Ok(Nil) = process.receive(release, 3000)
+        opened.pause(entered)
         store.put(key, bytes)
       },
       store.get,
@@ -268,22 +217,16 @@ fn concurrent_publication(
   let assert Ok(_) = server.fence(db, session.id)
   let assert Error(server.Deleted) = server.read(db, store, session.id, 0)
   let assert Ok(server.AwaitingWriters(1)) =
-    server.erase(
-      db,
-      server.Eraser(fn(key) { directory.remove(root, key) }, fn(_) {
-        server.MayPublish
-      }),
-      session.id,
-    )
+    server.erase(db, eraser(root), session.id)
   process.send(release, Nil)
   let assert Ok(Error(server.Deleted)) = process.receive(completed, 3000)
   let old_keys = keys(root, session.id)
-  erase(db, root, session.id)
+  opened.erase(db, eraser(root), session.id)
   assert keys(root, session.id) == []
   // Retained deletion inventory removes a late ambiguous generation PUT again.
   let assert Ok(key) = list.first(old_keys)
   let assert Ok(_) = store.put(key, <<1>>)
-  erase(db, root, session.id)
+  opened.erase(db, eraser(root), session.id)
   assert keys(root, session.id) == []
   Nil
 }
@@ -296,7 +239,7 @@ fn legacy_upgrade(
   let grant = opened.grant(db, "legacy-upgrade")
   let session = grant.session
   let assert Ok(#(recorder, _)) = retrace.start(wire.origin(session), "0")
-  let #(_, expected) = append(db, grant, recorder, 130, 1, "1")
+  let #(_, expected) = opened.append(db, grant, recorder, 130, 1, "1")
   list.each(list.repeat(Nil, 130), fn(_) {
     let assert Ok(True) = server.archive_next(db, store)
   })
@@ -310,10 +253,7 @@ fn legacy_upgrade(
     server.ObjectStore(store.put, fn(key) {
       case increment(calls) <= 16 {
         True -> {
-          let release = process.new_subject()
-          process.send(entered, release)
-          let assert Ok(Nil) = process.receive(release, 5000)
-          Nil
+          opened.pause(entered)
         }
         False -> Nil
       }
@@ -353,7 +293,7 @@ fn oversized(
   let session = grant.session
   let assert Ok(#(recorder, _)) = retrace.start(wire.origin(session), "0")
   let #(_, expected) =
-    append(db, grant, recorder, 38, 1, string.repeat("x", 900_000))
+    opened.append(db, grant, recorder, 38, 1, string.repeat("x", 900_000))
   let assert Ok(True) = server.archive_segment_next(db, store, 0)
   assert keys(root, session.id) == []
   let assert Ok(False) = server.archive_segment_next(db, store, 0)
@@ -374,9 +314,9 @@ fn preparation_race(
   let grant = opened.grant(db, "preparation-race")
   let session = grant.session
   let assert Ok(#(recorder, _)) = retrace.start(wire.origin(session), "0")
-  let #(recorder, first) = append(db, grant, recorder, 100, 100, "1")
+  let #(recorder, first) = opened.append(db, grant, recorder, 100, 100, "1")
   let assert Ok(True) = server.archive_segment_next(db, store, 0)
-  let #(recorder, second) = append(db, grant, recorder, 100, 100, "1")
+  let #(recorder, second) = opened.append(db, grant, recorder, 100, 100, "1")
   let entered = process.new_subject()
   let complete = process.new_subject()
   let calls = counter()
@@ -384,10 +324,7 @@ fn preparation_race(
     server.ObjectStore(store.put, fn(key) {
       case increment(calls) {
         1 -> {
-          let release = process.new_subject()
-          process.send(entered, release)
-          let assert Ok(Nil) = process.receive(release, 5000)
-          Nil
+          opened.pause(entered)
         }
         _ -> Nil
       }
@@ -401,7 +338,7 @@ fn preparation_race(
   let admitted = process.new_subject()
   let _ =
     process.spawn(fn() {
-      process.send(admitted, append(db, grant, recorder, 100, 100, "1"))
+      process.send(admitted, opened.append(db, grant, recorder, 100, 100, "1"))
     })
   let assert Ok(#(recorder, third)) = process.receive(admitted, 1000)
   let replacement = process.new_subject()
@@ -418,16 +355,13 @@ fn preparation_race(
   assert restored == list.flatten([first, second, third])
   let assert Ok(False) = server.archive_segment_next(db, store, 0)
   // A fence also completes while preparation is waiting on a remote read.
-  let #(_, _) = append(db, grant, recorder, 100, 100, "1")
+  let #(_, _) = opened.append(db, grant, recorder, 100, 100, "1")
   let fenced_read = counter()
   let blocked =
     server.ObjectStore(store.put, fn(key) {
       case increment(fenced_read) {
         1 -> {
-          let release = process.new_subject()
-          process.send(entered, release)
-          let assert Ok(Nil) = process.receive(release, 5000)
-          Nil
+          opened.pause(entered)
         }
         _ -> Nil
       }
@@ -444,7 +378,7 @@ fn preparation_race(
   let assert Ok(Ok(_)) = process.receive(fenced, 1000)
   process.send(release, Nil)
   let assert Ok(Error(server.Deleted)) = process.receive(complete, 3000)
-  erase(db, root, session.id)
+  opened.erase(db, eraser(root), session.id)
   Nil
 }
 
@@ -452,7 +386,7 @@ fn inline_integrity(db: pog.Connection, store: server.ObjectStore) -> Nil {
   let grant = opened.grant(db, "inline-integrity")
   let session = grant.session
   let assert Ok(#(recorder, _)) = retrace.start(wire.origin(session), "0")
-  let #(_, _) = append(db, grant, recorder, 1, 1, "1")
+  let #(_, _) = opened.append(db, grant, recorder, 1, 1, "1")
   let assert Ok(_) =
     pog.query(
       "UPDATE retrace_chunks SET payload=payload || ' ' WHERE session_id=$1",
