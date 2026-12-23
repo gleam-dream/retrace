@@ -293,27 +293,43 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   `InvalidBatch` only describes what a caller sent. A host that handles it when reading should
   handle `CorruptArchive` instead.
 
-### Archive queues
+### Background queues
 
-`archive_segment_next`, `archive_next` and `reclaim_next` now give every session or object key its
-turn, so one that keeps failing no longer blocks the others. They record each try in two new
-nullable columns: `archive_tried_at` on `retrace_sessions` and `delete_tried_at` on
-`retrace_archive_objects`. No existing value changes.
+`erase_next`, `archive_segment_next`, `archive_next` and `reclaim_next` now give every session or
+object key its turn, so one that keeps failing no longer blocks the others. The three archive
+operations record each try in two new nullable columns: `archive_tried_at` on `retrace_sessions`
+and `delete_tried_at` on `retrace_archive_objects`. No existing value changes.
 
-**Run `migrate` before you start the new version.** Without the columns these three operations
-return a `Database` error and change nothing. Opening sessions, uploads, reads and erasure do not
-use the columns. Adding them takes a short exclusive lock on each table, so `migrate` waits for open
-transactions on it.
+**Run `migrate` before you start the new version.**
+
+- It must be the `migrate` of the new package. The old one succeeds and adds nothing.
+- It needs a short exclusive lock on each table. If a transaction holds a table for more than five
+  seconds, `migrate` returns `Database(QueryTimeout)`, and PostgreSQL may still add the column
+  later. Run `migrate` again until it returns `Ok`, and only then start the new version.
+- Without the columns, the three archive operations return a `Database` error and change nothing.
+  Opening sessions, uploads, reads and erasure do not use the columns.
 
 **While old and new versions share the database**, both work and neither can lose a recording. The
 old version ignores the columns. It still stops at an item that keeps failing, while the new version
 moves on, so the old workers keep returning that error until you stop them. Going back to the old
 version needs no schema change.
 
-**In your worker loop**, keep calling after an error. The call that fails returns the error of its
-own session or key, and the next call takes another one. Sessions are archived in the order in which
-they started waiting: since their last upload, or since their last try. `archive_next` therefore
-alternates between sessions instead of finishing one first.
+**In your worker loop**, continue after an error, but pause first. The error does not say which
+session or key failed. The next call takes the one that has waited longest, so the failed one comes
+back after those already waiting. Every try of a refused upload adds a row to
+`retrace_write_attempts`, so a loop without a pause fills that table quickly.
+
+**What else you may notice**
+
+- `archive_next` alternates between sessions instead of finishing one first.
+- A session that another connection holds, for example during an open `accept_in_transaction`, is
+  passed over instead of waited for. `False` and `None` can therefore also mean that the only work
+  left is held elsewhere, so ask again later.
+- `accept_in_transaction` inside a repeatable read or serializable transaction can now fail with a
+  serialization error (`40001`), because taking a turn updates the session's row. Retry the
+  transaction. The default isolation level, read committed, is not affected.
+- With one million stored batches, picking a session took 85 ms instead of 73 ms for `archive_next`
+  and 113 ms instead of 63 ms for `archive_segment_next` in one measurement.
 
 ## Core (`retrace`)
 

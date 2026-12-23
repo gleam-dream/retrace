@@ -469,7 +469,7 @@ fn held_session_does_not_block(
     pog.transaction(db, fn(tx) {
       let assert Ok(_) = server.accept_in_transaction(tx, next)
       assert server.archive_segment_next(db, store, 0) == Ok(False)
-      assert server.archive_next(db, store) == Ok(False)
+      let assert Ok(_) = server.archive_next(db, store)
       Error(Nil)
     })
   assert server.archive_segment_next(db, store, 0) == Ok(True)

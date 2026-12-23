@@ -93,8 +93,9 @@ timeout abandons the wait, not the request. `directory.quiesced` proves a `Faile
 finishes inside the calling process, and leaves an `InFlight` one unproven.
 
 `erase_next`, `archive_segment_next`, `archive_next` and `reclaim_next` each take the session or key that waited
-longest. When it fails, for example because one object cannot be deleted, the call returns the error and the next
-call takes another one, so keep calling after an error.
+longest. When it fails, for example because one object cannot be deleted, the call returns the error, and the
+failed one waits behind the others. Continue after an error, but pause first: every try of a refused upload adds a
+row to `retrace_write_attempts`. The error does not say which session or key failed.
 
 `erase` and `erase_next` return the typed `Erasure`, and `reconciled_at` is set only on `Erased`;
 `erasure_status` reads it later. A host that proves nothing leaves the session `AwaitingWriters`, which is

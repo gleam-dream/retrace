@@ -483,11 +483,12 @@ pub fn archive_next(
 
 // Take the turn of the session that waited longest since its last upload or
 // its last try. The turn commits before any archive work, so a session that
-// fails goes behind every session already waiting.
+// fails goes behind every session already waiting. A session that another
+// connection holds, for an upload or its own turn, is passed over.
 fn claim_session(due: String) -> String {
   "UPDATE retrace_sessions SET archive_tried_at=clock_timestamp() WHERE id=(SELECT s.id FROM retrace_sessions s WHERE s.id IN ("
   <> due
-  <> ") AND NOT EXISTS(SELECT 1 FROM retrace_tombstones t WHERE t.session_id=s.id) ORDER BY greatest(s.archive_tried_at,s.updated_at),s.id LIMIT 1) RETURNING id"
+  <> ") AND NOT EXISTS(SELECT 1 FROM retrace_tombstones t WHERE t.session_id=s.id) ORDER BY greatest(s.archive_tried_at,s.updated_at),s.id LIMIT 1 FOR NO KEY UPDATE OF s SKIP LOCKED) RETURNING id"
 }
 
 /// Record, inside the session lock and a committed transaction, that an upload
@@ -780,9 +781,10 @@ pub fn erase(
   })
 }
 
-/// Advance the least recently checked unfinished tombstone, or one completed
-/// longer ago than `interval_seconds`, and report its erasure state. `None`
-/// means no tombstone is due.
+/// Advance the unfinished tombstone that waited longest since its fence or its
+/// last check, or one completed longer ago than `interval_seconds`, and report
+/// its erasure state. `None` means no tombstone is due, or another connection
+/// holds those that are.
 pub fn erase_next(
   db: pog.Connection,
   eraser: Eraser,
@@ -792,7 +794,7 @@ pub fn erase_next(
   // session behind all the others instead of being picked again.
   use rows <- result.try(
     pog.query(
-      "UPDATE retrace_tombstones SET checked_at=clock_timestamp() WHERE session_id=(SELECT session_id FROM retrace_tombstones WHERE reconciled_at IS NULL OR reconciled_at < now() - ($1 * interval '1 second') ORDER BY checked_at NULLS FIRST, fenced_at LIMIT 1) RETURNING session_id",
+      "UPDATE retrace_tombstones SET checked_at=clock_timestamp() WHERE session_id=(SELECT session_id FROM retrace_tombstones WHERE reconciled_at IS NULL OR reconciled_at < now() - ($1 * interval '1 second') ORDER BY greatest(checked_at,fenced_at),session_id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED) RETURNING session_id",
     )
     |> pog.parameter(pog.int(int.max(interval_seconds, 1)))
     |> select(decode.field(0, decode.string, decode.success), db),
@@ -1051,8 +1053,9 @@ fn plan_decoder() -> decode.Decoder(ArchivePlan) {
 /// partially filled segment. `True` also reports a durable oversized deferral;
 /// sources stay readable and unchanged instead of splitting a small session.
 /// A session's unfinished plan is resumed before new work for it. A session that
-/// fails returns its error and waits behind the others, so keep calling after an
-/// error. The host owns scheduling (usually 60s idle).
+/// fails waits behind the others, so continue after an error, but pause first:
+/// every try of a refused upload adds a write attempt. The host owns scheduling
+/// (usually 60s idle).
 pub fn archive_segment_next(
   db: pog.Connection,
   store: ObjectStore,
@@ -1507,47 +1510,39 @@ fn publish_plan(
 /// Reconcile at most eight retired keys. First cleanup is immediate; the interval
 /// only controls repeat DELETE after successful cleanup, covering ambiguous late
 /// PUT outcomes. The registry remains available to future fencing and erasure.
-/// A key that cannot be deleted ends the pass with its error and waits behind the
-/// others, so keep calling after an error.
+/// A key that cannot be deleted ends the pass with an error and waits behind the
+/// others, so continue after an error, but pause first.
 pub fn reclaim_next(
   db: pog.Connection,
   remove: fn(String) -> Result(Nil, StorageError),
   interval_seconds: Int,
-) -> Result(Bool, Error) {
-  reclaim_keys(db, remove, int.max(interval_seconds, 1), 8)
-}
-
-fn reclaim_keys(
-  db: pog.Connection,
-  remove: fn(String) -> Result(Nil, StorageError),
-  interval_seconds: Int,
-  remaining: Int,
 ) -> Result(Bool, Error) {
   let decoder = {
     use id <- decode.field(0, decode.string)
     use key <- decode.field(1, decode.string)
     decode.success(#(id, key))
   }
-  // As for sessions, the turn commits before the delete.
-  use claimed <- result.try(
+  use candidates <- result.try(
     pog.query(
-      "UPDATE retrace_archive_objects SET delete_tried_at=clock_timestamp() WHERE object_key=(SELECT object_key FROM retrace_archive_objects WHERE state='retired' AND (last_deleted_at IS NULL OR last_deleted_at<now()-($1 * interval '1 second')) ORDER BY greatest(delete_tried_at,last_deleted_at) NULLS FIRST,created_at LIMIT 1) RETURNING session_id,object_key",
+      "SELECT session_id,object_key FROM retrace_archive_objects WHERE state='retired' AND (last_deleted_at IS NULL OR last_deleted_at<now()-($1 * interval '1 second')) ORDER BY greatest(delete_tried_at,last_deleted_at,created_at),object_key LIMIT 8",
     )
-    |> pog.parameter(pog.int(interval_seconds))
+    |> pog.parameter(pog.int(int.max(interval_seconds, 1)))
     |> select(decoder, db),
   )
-  case claimed {
-    [] -> Ok(False)
-    [#(id, key), ..] -> {
-      use _ <- result.try(reclaim_key(db, remove, id, key))
-      case remaining > 1 {
-        True ->
-          reclaim_keys(db, remove, interval_seconds, remaining - 1)
-          |> result.replace(True)
-        False -> Ok(True)
-      }
-    }
-  }
+  use _ <- result.try(
+    list.try_each(candidates, fn(candidate) {
+      // As for sessions, the turn commits before the delete.
+      use _ <- result.try(
+        pog.query(
+          "UPDATE retrace_archive_objects SET delete_tried_at=clock_timestamp() WHERE object_key=$1",
+        )
+        |> pog.parameter(pog.text(candidate.1))
+        |> run(db),
+      )
+      reclaim_key(db, remove, candidate.0, candidate.1)
+    }),
+  )
+  Ok(candidates != [])
 }
 
 fn reclaim_key(
