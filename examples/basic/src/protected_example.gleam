@@ -33,7 +33,7 @@ fn init(_: Nil) -> #(Model, effect.Effect(Message)) {
   let assert Ok(#(recording, connect)) =
     capture.start(
       metadata,
-      client.Config("http://127.0.0.1:4417", "protected-outbox", 100, 1_048_576),
+      client.Config("protected-outbox", 100, 1_048_576),
       client.browser_storage(),
       client.http_transport("http://127.0.0.1:4417"),
       // No window: each observation is its own batch, so every upload body

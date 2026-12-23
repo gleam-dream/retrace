@@ -1,3 +1,15 @@
+# Migrating `retrace_frontend` after 0.3 (not yet released)
+
+- **`client.Config` has no `endpoint`.** Only `client.start` read it. Remove the first argument:
+  `client.Config("basic-outbox", 100, 1_048_576)`. The collector address stays in
+  `client.http_transport(endpoint)`. Until now, `capture.start` ignored the address in `Config`.
+- **`client.start` is removed.** Call
+  `client.start_with(config, client.browser_storage(), client.http_transport(endpoint), on_status)`,
+  which does the same.
+- **`viewer.EventLabel` and the `label_event` field of `viewer.Config` are removed.** The viewer
+  shows the label the replay module gives each event, or the event kind when that is empty. That
+  was already the default of `viewer.new`. To change a label, change `label` in your replay module.
+
 # Migrating `retrace_frontend` from 0.2 to 0.3
 
 `retrace_frontend` 0.3.0 renames one replay type. Change its dependency to
@@ -292,6 +304,9 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   return `CorruptArchive`, as for other damage, and the collector answers `503` instead of `400`.
   `InvalidBatch` only describes what a caller sent. A host that handles it when reading should
   handle `CorruptArchive` instead.
+
+- **`retrace_server.NotFound` is removed.** No function returned it. Delete it from your `case`
+  expressions; a missing session is still `Unauthorized` for an upload.
 
 ## Core (`retrace`)
 

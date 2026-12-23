@@ -211,16 +211,6 @@ function handOver(client) {
     }
   }
 }
-export function start(endpoint, name, maxItems, maxBytes, onStatus) {
-  return startWith(
-    name,
-    maxItems,
-    maxBytes,
-    onStatus,
-    openStorage,
-    httpTransport(endpoint),
-  );
-}
 export function startWith(name, maxItems, maxBytes, onStatus, open, transport) {
   const valid =
     /^[a-zA-Z0-9_-]{1,100}$/.test(name) &&

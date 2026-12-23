@@ -32,21 +32,12 @@ pub type Source {
 pub type Resolver =
   fn(wire.Session) -> Task(Artifact)
 
-pub type EventLabel {
-  EventLabel(sequence: Int, elapsed_ms: Int, kind: String, label: String)
-}
-
 pub type Config {
-  Config(
-    source: Source,
-    artifacts: Resolver,
-    max_entries: Int,
-    label_event: fn(EventLabel) -> String,
-  )
+  Config(source: Source, artifacts: Resolver, max_entries: Int)
 }
 
 pub fn new(source: Source, artifacts: Resolver) -> Config {
-  Config(source, artifacts, 5000, fn(event) { event.label })
+  Config(source, artifacts, 5000)
 }
 
 /// Mount owns DOM, playback clock and requests. Dispose before replacing the

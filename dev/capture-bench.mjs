@@ -59,7 +59,7 @@ async function measure(windowMs) {
   };
   const args = [
     new Metadata("bench", "build", "contract", "web"),
-    new Config("unused", "bench", 100000, 1e9),
+    new Config("bench", 100000, 1e9),
     async () => store,
     transport,
     windowMs,
