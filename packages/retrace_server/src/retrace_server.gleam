@@ -929,7 +929,8 @@ fn read_object(store: ObjectStore, chunk: Chunk) -> Result(List(Batch), Error) {
   case chunk.format {
     1 -> {
       use text <- result.try(
-        decompress(body) |> result.replace_error(CorruptArchive),
+        decompress_bounded(body, wire.max_bytes)
+        |> result.replace_error(CorruptArchive),
       )
       case digest(text) == chunk.digest {
         True ->
@@ -1001,9 +1002,6 @@ fn random_token(bytes: Int) -> String
 
 @external(erlang, "retrace_server_ffi", "compress")
 fn compress(input: String) -> BitArray
-
-@external(erlang, "retrace_server_ffi", "decompress")
-fn decompress(input: BitArray) -> Result(String, Nil)
 
 // The plan payload and every generation key commit before any remote write.
 // One plan per session bounds temporary duplicate PostgreSQL storage to 32 MiB.
@@ -1179,11 +1177,12 @@ fn snapshot_segment(
           [#(candidate_end, head), ..] -> {
             use preceding <- result.try(
               pog.query(
-                "SELECT start_sequence FROM retrace_archive_objects WHERE session_id=$1 AND state='current' AND end_sequence=$2 AND $3-start_sequence<=1000 ORDER BY start_sequence DESC LIMIT 1",
+                "SELECT start_sequence FROM retrace_archive_objects WHERE session_id=$1 AND state='current' AND end_sequence=$2 AND $3-start_sequence<=$4 ORDER BY start_sequence DESC LIMIT 1",
               )
               |> pog.parameter(pog.text(id))
               |> pog.parameter(pog.int(candidate_start))
               |> pog.parameter(pog.int(candidate_end))
+              |> pog.parameter(pog.int(archive.max_events))
               |> select(decode.field(0, decode.int, decode.success), tx),
             )
             let start = list.first(preceding) |> result.unwrap(candidate_start)
@@ -1194,16 +1193,17 @@ fn snapshot_segment(
             }
             use bounds <- result.try(
               pog.query(
-                "SELECT coalesce(max(end_sequence),$2),coalesce(sum(octet_length(payload)),0)::bigint FROM retrace_chunks WHERE session_id=$1 AND start_sequence>=$2 AND end_sequence<=$2+1000",
+                "SELECT coalesce(max(end_sequence),$2),coalesce(sum(octet_length(payload)),0)::bigint FROM retrace_chunks WHERE session_id=$1 AND start_sequence>=$2 AND end_sequence<=$2+$3",
               )
               |> pog.parameter(pog.text(id))
               |> pog.parameter(pog.int(start))
+              |> pog.parameter(pog.int(archive.max_events))
               |> select(bounds_decoder, tx),
             )
             use bound <- result.try(
               list.first(bounds) |> result.replace_error(NotFound),
             )
-            case bound.0 <= start, bound.1 > archive.max_bytes - 4096 {
+            case bound.0 <= start, bound.1 > archive.max_batch_bytes {
               True, _ -> Ok(Finished(Skipped))
               False, True ->
                 defer_segment(tx, id, start, bound.0, head)
@@ -1212,11 +1212,12 @@ fn snapshot_segment(
                 use chunks <- result.try(
                   pog.query(
                     chunk_select
-                    <> " WHERE c.session_id=$1 AND c.start_sequence>=$2 AND c.end_sequence<=$3 ORDER BY c.start_sequence LIMIT 1000",
+                    <> " WHERE c.session_id=$1 AND c.start_sequence>=$2 AND c.end_sequence<=$3 ORDER BY c.start_sequence LIMIT $4",
                   )
                   |> pog.parameter(pog.text(id))
                   |> pog.parameter(pog.int(start))
                   |> pog.parameter(pog.int(bound.0))
+                  |> pog.parameter(pog.int(archive.max_events))
                   |> select(chunk_decoder(), tx),
                 )
                 Ok(Gather(Snapshot(id, start, bound.0, head, chunks)))
@@ -1244,11 +1245,12 @@ fn snapshot_unchanged(
   }
   use current <- result.try(
     pog.query(
-      "SELECT start_sequence,end_sequence,object_key,archive_format,digest,payload IS NOT NULL FROM retrace_chunks WHERE session_id=$1 AND start_sequence>=$2 AND end_sequence<=$3 ORDER BY start_sequence LIMIT 1000",
+      "SELECT start_sequence,end_sequence,object_key,archive_format,digest,payload IS NOT NULL FROM retrace_chunks WHERE session_id=$1 AND start_sequence>=$2 AND end_sequence<=$3 ORDER BY start_sequence LIMIT $4",
     )
     |> pog.parameter(pog.text(snapshot.id))
     |> pog.parameter(pog.int(snapshot.start))
     |> pog.parameter(pog.int(snapshot.end))
+    |> pog.parameter(pog.int(archive.max_events))
     |> select(decoder, db),
   )
   use overlap <- result.try(
@@ -1352,7 +1354,7 @@ fn gather_archive(
             + list.fold(batches, 0, fn(total, batch) {
               total + string.byte_size(wire.encode(batch)) + 1
             })
-          case next_bytes > archive.max_bytes - 4096 {
+          case next_bytes > archive.max_batch_bytes {
             True -> Ok(None)
             False ->
               gather_archive(
@@ -1378,7 +1380,7 @@ fn gather_archive(
           )
           use batch <- result.try(batch_for_chunk(chunk, available))
           let next_bytes = bytes + string.byte_size(wire.encode(batch)) + 1
-          case next_bytes > archive.max_bytes - 4096 {
+          case next_bytes > archive.max_batch_bytes {
             True -> Ok(None)
             False ->
               gather_archive(

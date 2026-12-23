@@ -9,6 +9,9 @@ import retrace/wire
 
 pub const max_bytes = 33_554_432
 
+/// `max_bytes` less 4096 bytes kept for the header line.
+pub const max_batch_bytes = 33_550_336
+
 pub const max_events = 1000
 
 pub fn encode(batches: List(wire.Batch)) -> Result(String, Nil) {
