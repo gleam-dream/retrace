@@ -289,6 +289,10 @@ pub fn accept(db: pog.Connection, upload: wire.Upload) -> Result(Int, Error) {
 /// Compose host authorization/accounting in the same caller-owned transaction.
 /// The connection MUST already be inside a transaction; this function does not
 /// start or commit one. Never nest pog.transaction (Pog 4 commits nested BEGIN).
+///
+/// Return every database error from your callback, or run a statement that may
+/// fail inside a savepoint. After an ignored error PostgreSQL rolls everything
+/// back, but Pog 4 still returns `Ok`, and the batch is lost.
 pub fn accept_in_transaction(
   tx: pog.Connection,
   upload: wire.Upload,
@@ -601,6 +605,11 @@ pub fn fence(db: pog.Connection, id: String) -> Result(Nil, Error) {
 }
 
 /// As fence, within a caller-owned transaction. Does not begin/commit it.
+///
+/// Return every database error from your callback, or run a statement that may
+/// fail inside a savepoint. After an ignored error PostgreSQL rolls everything
+/// back, but Pog 4 still returns `Ok`, and no deletion has begun. After your
+/// commit, confirm the fence with `erasure_status`: `None` means there is none.
 pub fn fence_in_transaction(
   tx: pog.Connection,
   id: String,
