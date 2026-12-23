@@ -1,6 +1,7 @@
 //// Separate consumer: fault injection through the public object-store contract.
 
 import concurrent_read_checks
+import damaged_batch_checks
 import envoy
 import gleam/erlang/process
 import gleam/io
@@ -109,6 +110,7 @@ pub fn main() {
   segment_checks.run(db, store, root)
   quiescence_checks.run(db)
   identity_checks.run(db)
+  damaged_batch_checks.run(db)
   io.println(
     "PASS single writer per issued session, archival failure/recovery, integrity, bounded erasure, deletion retry, active archive fence, pre-admission fence, late PUT reconciliation and caller transaction rollback",
   )
