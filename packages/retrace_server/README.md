@@ -92,8 +92,9 @@ clock alone supplies either. Retrace ships no S3 policy: its five-second
 timeout abandons the wait, not the request. `directory.quiesced` proves a `Failed` local put, whose write
 finishes inside the calling process, and leaves an `InFlight` one unproven.
 
-`erase_next` takes the session that waited longest. When its pass fails, for example because one object cannot
-be deleted, the call returns the error and the next call takes another session, so keep calling after an error.
+`erase_next`, `archive_segment_next`, `archive_next` and `reclaim_next` each take the session or key that waited
+longest. When it fails, for example because one object cannot be deleted, the call returns the error and the next
+call takes another one, so keep calling after an error.
 
 `erase` and `erase_next` return the typed `Erasure`, and `reconciled_at` is set only on `Erased`;
 `erasure_status` reads it later. A host that proves nothing leaves the session `AwaitingWriters`, which is
@@ -101,7 +102,8 @@ honest and safe.
 
 ## Schema and database privileges
 
-`migrate` creates the schema. It has no upgrade path from earlier drafts, and it refuses a database that holds
+`migrate` creates the schema and adds the columns that later versions need. Run it before you start a new version;
+the [migration guide](https://github.com/gleam-dream/retrace/blob/main/docs/MIGRATION.md) says what an older schema still supports. It has no upgrade path from earlier drafts, and it refuses a database that holds
 tombstones from before write attempts with `UnsupportedSchema`, changing nothing. Start from an empty database,
 and run every worker on this version before enabling retention, because an older worker records no attempts.
 

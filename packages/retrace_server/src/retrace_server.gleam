@@ -180,6 +180,7 @@ fn create_schema(db: pog.Connection) -> Result(Nil, Error) {
     // Sessions admitted before server-issued identity have no digest, so no
     // upload can prove them and they accept no further batches.
     "ALTER TABLE retrace_sessions ADD COLUMN IF NOT EXISTS write_digest text",
+    "ALTER TABLE retrace_sessions ADD COLUMN IF NOT EXISTS archive_tried_at timestamptz",
     "CREATE INDEX IF NOT EXISTS retrace_user_sessions ON retrace_sessions(user_ref, updated_at DESC)",
     "CREATE TABLE IF NOT EXISTS retrace_chunks (
       session_id text NOT NULL REFERENCES retrace_sessions(id), start_sequence bigint NOT NULL,
@@ -192,6 +193,7 @@ fn create_schema(db: pog.Connection) -> Result(Nil, Error) {
       state text NOT NULL CHECK(state IN ('planned','current','retired')), payload text,
       created_at timestamptz NOT NULL DEFAULT now(), last_deleted_at timestamptz,
       CHECK(end_sequence>start_sequence), CHECK((state='planned')=(payload IS NOT NULL)))",
+    "ALTER TABLE retrace_archive_objects ADD COLUMN IF NOT EXISTS delete_tried_at timestamptz",
     "CREATE UNIQUE INDEX IF NOT EXISTS retrace_archive_one_plan ON retrace_archive_objects(session_id) WHERE state='planned'",
     "CREATE UNIQUE INDEX IF NOT EXISTS retrace_archive_current_segment ON retrace_archive_objects(session_id,start_sequence) WHERE state='current'",
     "CREATE TABLE IF NOT EXISTS retrace_archive_deferrals (
@@ -412,38 +414,38 @@ pub fn archive_next(
   db: pog.Connection,
   store: ObjectStore,
 ) -> Result(Bool, Error) {
-  use chunks <- result.try(
-    pog.query(
-      "SELECT c.session_id,c.start_sequence,c.payload,c.digest,c.object_key,c.end_sequence,c.archive_format,NULL::text FROM retrace_chunks c WHERE c.payload IS NOT NULL AND NOT EXISTS (SELECT 1 FROM retrace_tombstones t WHERE t.session_id=c.session_id) ORDER BY c.session_id,c.start_sequence LIMIT 1",
-    )
-    |> select(chunk_decoder(), db),
+  use claimed <- result.try(
+    pog.query(claim_session(
+      "SELECT session_id FROM retrace_chunks WHERE payload IS NOT NULL",
+    ))
+    |> select(decode.field(0, decode.string, decode.success), db),
   )
-  case chunks {
+  case claimed {
     [] -> Ok(False)
-    [candidate, ..] -> {
+    [id, ..] -> {
       use admitted <- result.try(
         transaction(db, fn(tx) {
-          use _ <- result.try(lock_session(tx, candidate.session_id))
-          case require_live(tx, candidate.session_id) {
+          use _ <- result.try(lock_session(tx, id))
+          case require_live(tx, id) {
             Error(Deleted) -> Ok(None)
             Error(error) -> Error(error)
             Ok(_) -> {
-              use current <- result.try(
+              use pending <- result.try(
                 pog.query(
-                  "SELECT session_id,start_sequence,payload,digest,object_key,end_sequence,archive_format,NULL::text FROM retrace_chunks WHERE session_id=$1 AND start_sequence=$2",
+                  chunk_select
+                  <> " WHERE c.session_id=$1 AND c.payload IS NOT NULL ORDER BY c.start_sequence LIMIT 1",
                 )
-                |> pog.parameter(pog.text(candidate.session_id))
-                |> pog.parameter(pog.int(candidate.start))
+                |> pog.parameter(pog.text(id))
                 |> select(chunk_decoder(), tx),
               )
-              case current {
-                [Chunk(payload: Some(payload), ..), ..] -> {
+              case pending {
+                [Chunk(payload: Some(payload), ..) as chunk, ..] -> {
                   use attempt <- result.try(admit_write(
                     tx,
-                    candidate.session_id,
-                    candidate.object_key,
+                    id,
+                    chunk.object_key,
                   ))
-                  Ok(Some(#(attempt, payload)))
+                  Ok(Some(#(attempt, chunk, payload)))
                 }
                 _ -> Ok(None)
               }
@@ -453,22 +455,22 @@ pub fn archive_next(
       )
       case admitted {
         None -> Ok(False)
-        Some(#(attempt, payload)) -> {
+        Some(#(attempt, chunk, payload)) -> {
           use _ <- result.try(dispatch(
             db,
             store,
             attempt,
-            candidate.object_key,
+            chunk.object_key,
             compress(payload),
           ))
-          live_transaction(db, candidate.session_id, fn(tx) {
+          live_transaction(db, id, fn(tx) {
             use _ <- result.try(
               pog.query(
                 "UPDATE retrace_chunks SET payload=NULL WHERE session_id=$1 AND start_sequence=$2 AND digest=$3",
               )
-              |> pog.parameter(pog.text(candidate.session_id))
-              |> pog.parameter(pog.int(candidate.start))
-              |> pog.parameter(pog.text(candidate.digest))
+              |> pog.parameter(pog.text(id))
+              |> pog.parameter(pog.int(chunk.start))
+              |> pog.parameter(pog.text(chunk.digest))
               |> run(tx),
             )
             Ok(True)
@@ -477,6 +479,15 @@ pub fn archive_next(
       }
     }
   }
+}
+
+// Take the turn of the session that waited longest since its last upload or
+// its last try. The turn commits before any archive work, so a session that
+// fails goes behind every session already waiting.
+fn claim_session(due: String) -> String {
+  "UPDATE retrace_sessions SET archive_tried_at=clock_timestamp() WHERE id=(SELECT s.id FROM retrace_sessions s WHERE s.id IN ("
+  <> due
+  <> ") AND NOT EXISTS(SELECT 1 FROM retrace_tombstones t WHERE t.session_id=s.id) ORDER BY greatest(s.archive_tried_at,s.updated_at),s.id LIMIT 1) RETURNING id"
 }
 
 /// Record, inside the session lock and a committed transaction, that an upload
@@ -1034,55 +1045,43 @@ fn plan_decoder() -> decode.Decoder(ArchivePlan) {
   decode.success(ArchivePlan(id, key, start, end, digest, payload))
 }
 
-const plan_select =
-  "SELECT a.session_id,a.object_key,a.start_sequence,a.end_sequence,a.digest,a.payload FROM retrace_archive_objects a"
-
 /// Compact one idle session range into a verified immutable generation containing
 /// at most 1000 events in whole original batches. A late arrival replaces its
 /// partially filled segment. `True` also reports a durable oversized deferral;
 /// sources stay readable and unchanged instead of splitting a small session.
-/// Plans are resumed before new work. The host owns scheduling (usually 60s idle).
+/// A session's unfinished plan is resumed before new work for it. A session that
+/// fails returns its error and waits behind the others, so keep calling after an
+/// error. The host owns scheduling (usually 60s idle).
 pub fn archive_segment_next(
   db: pog.Connection,
   store: ObjectStore,
   idle_seconds: Int,
 ) -> Result(Bool, Error) {
-  use plans <- result.try(
-    pog.query(
-      plan_select
-      <> " WHERE a.state='planned' AND NOT EXISTS(SELECT 1 FROM retrace_tombstones t WHERE t.session_id=a.session_id) ORDER BY a.created_at LIMIT 1",
-    )
-    |> select(plan_decoder(), db),
+  use claimed <- result.try(
+    pog.query(claim_session(
+      "SELECT session_id FROM retrace_archive_objects WHERE state='planned' UNION SELECT c.session_id"
+      <> compactable
+      <> " AND s.updated_at<=now()-($1 * interval '1 second')",
+    ))
+    |> pog.parameter(pog.int(int.max(idle_seconds, 0)))
+    |> select(decode.field(0, decode.string, decode.success), db),
   )
-  case plans {
-    [plan, ..] -> publish_plan(db, store, plan)
-    [] -> {
-      let decoder = {
-        use id <- decode.field(0, decode.string)
-        use start <- decode.field(1, decode.int)
-        decode.success(#(id, start))
-      }
-      use candidates <- result.try(
-        pog.query(
-          "SELECT c.session_id,c.start_sequence FROM retrace_chunks c JOIN retrace_sessions s ON s.id=c.session_id WHERE (c.payload IS NOT NULL OR c.archive_format=1) AND s.updated_at<=now()-($1 * interval '1 second') AND NOT EXISTS(SELECT 1 FROM retrace_tombstones t WHERE t.session_id=c.session_id) AND NOT EXISTS(SELECT 1 FROM retrace_archive_deferrals d WHERE d.session_id=c.session_id AND d.observed_sequence=s.sequence AND c.start_sequence>=d.start_sequence AND c.end_sequence<=d.end_sequence) ORDER BY s.updated_at,c.session_id,c.start_sequence LIMIT 1",
-        )
-        |> pog.parameter(pog.int(int.max(idle_seconds, 0)))
-        |> select(decoder, db),
-      )
-      case candidates {
-        [] -> Ok(False)
-        [candidate, ..] -> {
-          use prepared <- result.try(prepare_segment(db, store, candidate))
-          case prepared {
-            Planned(plan) -> publish_plan(db, store, plan)
-            Deferred -> Ok(True)
-            Skipped -> Ok(False)
-          }
-        }
+  case claimed {
+    [] -> Ok(False)
+    [id, ..] -> {
+      use prepared <- result.try(prepare_segment(db, store, id))
+      case prepared {
+        Planned(plan) -> publish_plan(db, store, plan)
+        Deferred -> Ok(True)
+        Skipped -> Ok(False)
       }
     }
   }
 }
+
+// Batches not yet in a segment, unless the session has deferred them.
+const compactable =
+  " FROM retrace_chunks c JOIN retrace_sessions s ON s.id=c.session_id WHERE (c.payload IS NOT NULL OR c.archive_format=1) AND NOT EXISTS(SELECT 1 FROM retrace_archive_deferrals d WHERE d.session_id=c.session_id AND d.observed_sequence=s.sequence AND c.start_sequence>=d.start_sequence AND c.end_sequence<=d.end_sequence)"
 
 type Snapshot {
   Snapshot(id: String, start: Int, end: Int, head: Int, chunks: List(Chunk))
@@ -1096,9 +1095,9 @@ type Preparation {
 fn prepare_segment(
   db: pog.Connection,
   store: ObjectStore,
-  candidate: #(String, Int),
+  id: String,
 ) -> Result(Prepared, Error) {
-  use preparation <- result.try(snapshot_segment(db, candidate))
+  use preparation <- result.try(snapshot_segment(db, id))
   case preparation {
     Finished(prepared) -> Ok(prepared)
     Gather(snapshot) -> {
@@ -1143,7 +1142,9 @@ fn planned_for(
   id: String,
 ) -> Result(Option(ArchivePlan), Error) {
   use rows <- result.try(
-    pog.query(plan_select <> " WHERE a.session_id=$1 AND a.state='planned'")
+    pog.query(
+      "SELECT a.session_id,a.object_key,a.start_sequence,a.end_sequence,a.digest,a.payload FROM retrace_archive_objects a WHERE a.session_id=$1 AND a.state='planned'",
+    )
     |> pog.parameter(pog.text(id))
     |> select(plan_decoder(), db),
   )
@@ -1152,31 +1153,32 @@ fn planned_for(
 
 fn snapshot_segment(
   db: pog.Connection,
-  candidate: #(String, Int),
+  id: String,
 ) -> Result(Preparation, Error) {
-  let #(id, candidate_start) = candidate
   live_transaction(db, id, fn(tx) {
     use existing <- result.try(planned_for(tx, id))
     case existing {
       Some(plan) -> Ok(Finished(Planned(plan)))
       None -> {
         let candidate_decoder = {
-          use end <- decode.field(0, decode.int)
-          use head <- decode.field(1, decode.int)
-          decode.success(#(end, head))
+          use start <- decode.field(0, decode.int)
+          use end <- decode.field(1, decode.int)
+          use head <- decode.field(2, decode.int)
+          decode.success(#(start, end, head))
         }
-        // A competing worker may already have compacted the selected chunk.
+        // A competing worker may already have compacted this session.
         use pending <- result.try(
           pog.query(
-            "SELECT c.end_sequence,s.sequence FROM retrace_chunks c JOIN retrace_sessions s ON s.id=c.session_id WHERE c.session_id=$1 AND c.start_sequence=$2 AND (c.payload IS NOT NULL OR c.archive_format=1)",
+            "SELECT c.start_sequence,c.end_sequence,s.sequence"
+            <> compactable
+            <> " AND c.session_id=$1 ORDER BY c.start_sequence LIMIT 1",
           )
           |> pog.parameter(pog.text(id))
-          |> pog.parameter(pog.int(candidate_start))
           |> select(candidate_decoder, tx),
         )
         case pending {
           [] -> Ok(Finished(Skipped))
-          [#(candidate_end, head), ..] -> {
+          [#(candidate_start, candidate_end, head), ..] -> {
             use preceding <- result.try(
               pog.query(
                 "SELECT start_sequence FROM retrace_archive_objects WHERE session_id=$1 AND state='current' AND end_sequence=$2 AND $3-start_sequence<=$4 ORDER BY start_sequence DESC LIMIT 1",
@@ -1504,49 +1506,74 @@ fn publish_plan(
 /// Reconcile at most eight retired keys. First cleanup is immediate; the interval
 /// only controls repeat DELETE after successful cleanup, covering ambiguous late
 /// PUT outcomes. The registry remains available to future fencing and erasure.
+/// A key that cannot be deleted ends the pass with its error and waits behind the
+/// others, so keep calling after an error.
 pub fn reclaim_next(
   db: pog.Connection,
   remove: fn(String) -> Result(Nil, StorageError),
   interval_seconds: Int,
+) -> Result(Bool, Error) {
+  reclaim_keys(db, remove, int.max(interval_seconds, 1), 8)
+}
+
+fn reclaim_keys(
+  db: pog.Connection,
+  remove: fn(String) -> Result(Nil, StorageError),
+  interval_seconds: Int,
+  remaining: Int,
 ) -> Result(Bool, Error) {
   let decoder = {
     use id <- decode.field(0, decode.string)
     use key <- decode.field(1, decode.string)
     decode.success(#(id, key))
   }
-  use candidates <- result.try(
+  // As for sessions, the turn commits before the delete.
+  use claimed <- result.try(
     pog.query(
-      "SELECT session_id,object_key FROM retrace_archive_objects WHERE state='retired' AND (last_deleted_at IS NULL OR last_deleted_at<now()-($1 * interval '1 second')) ORDER BY last_deleted_at NULLS FIRST,created_at LIMIT 8",
+      "UPDATE retrace_archive_objects SET delete_tried_at=clock_timestamp() WHERE object_key=(SELECT object_key FROM retrace_archive_objects WHERE state='retired' AND (last_deleted_at IS NULL OR last_deleted_at<now()-($1 * interval '1 second')) ORDER BY greatest(delete_tried_at,last_deleted_at) NULLS FIRST,created_at LIMIT 1) RETURNING session_id,object_key",
     )
-    |> pog.parameter(pog.int(int.max(interval_seconds, 1)))
+    |> pog.parameter(pog.int(interval_seconds))
     |> select(decoder, db),
   )
-  use _ <- result.try(
-    list.try_each(candidates, fn(candidate) {
-      transaction(db, fn(tx) {
-        use _ <- result.try(lock_session(tx, candidate.0))
-        use safe <- result.try(
-          pog.query(
-            "SELECT object_key FROM retrace_archive_objects a WHERE a.object_key=$1 AND a.state='retired' AND NOT EXISTS(SELECT 1 FROM retrace_chunks c WHERE c.object_key=a.object_key)",
-          )
-          |> pog.parameter(pog.text(candidate.1))
-          |> select(decode.field(0, decode.string, decode.success), tx),
+  case claimed {
+    [] -> Ok(False)
+    [#(id, key), ..] -> {
+      use _ <- result.try(reclaim_key(db, remove, id, key))
+      case remaining > 1 {
+        True ->
+          reclaim_keys(db, remove, interval_seconds, remaining - 1)
+          |> result.replace(True)
+        False -> Ok(True)
+      }
+    }
+  }
+}
+
+fn reclaim_key(
+  db: pog.Connection,
+  remove: fn(String) -> Result(Nil, StorageError),
+  id: String,
+  key: String,
+) -> Result(Nil, Error) {
+  transaction(db, fn(tx) {
+    use _ <- result.try(lock_session(tx, id))
+    use safe <- result.try(
+      pog.query(
+        "SELECT object_key FROM retrace_archive_objects a WHERE a.object_key=$1 AND a.state='retired' AND NOT EXISTS(SELECT 1 FROM retrace_chunks c WHERE c.object_key=a.object_key)",
+      )
+      |> pog.parameter(pog.text(key))
+      |> select(decode.field(0, decode.string, decode.success), tx),
+    )
+    case safe {
+      [] -> Ok(Nil)
+      _ -> {
+        use _ <- result.try(remove(key) |> result.map_error(Storage))
+        pog.query(
+          "UPDATE retrace_archive_objects SET last_deleted_at=now() WHERE object_key=$1 AND state='retired'",
         )
-        case safe {
-          [] -> Ok(Nil)
-          _ -> {
-            use _ <- result.try(
-              remove(candidate.1) |> result.map_error(Storage),
-            )
-            pog.query(
-              "UPDATE retrace_archive_objects SET last_deleted_at=now() WHERE object_key=$1 AND state='retired'",
-            )
-            |> pog.parameter(pog.text(candidate.1))
-            |> run(tx)
-          }
-        }
-      })
-    }),
-  )
-  Ok(candidates != [])
+        |> pog.parameter(pog.text(key))
+        |> run(tx)
+      }
+    }
+  })
 }

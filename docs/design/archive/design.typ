@@ -76,6 +76,12 @@
       #then[a replacement worker can resume the plan]
       #then[a deletion fence inventories every possible generation]
     ]
+    #behavior(title: "A failing item delays only itself", level: "boundary", area: "Archival")[
+      #given[a session that cannot be archived or a retired object that cannot be deleted, and other work that is due]
+      #when[the host keeps calling the archive or reclaim operation]
+      #then[the call that takes the failing item returns its error]
+      #then[the other work is done, and the failing item is tried again after the work that was already due]
+    ]
     #points(
       [A #term("term-batch-receipt") retains its original range and digest after archival. The per-batch archive operation stores one batch per object. The session operation groups whole original batches greedily into #term("term-archive-segment")s of at most 1000 entries after host-configured inactivity, ordinarily 60 seconds.],
       [A session at or below 1000 entries has one current object when archivable. Only entry count creates another segment, and checkpoints and retry receipts are never rechunked. A late batch replaces its preceding segment when the whole batch fits.],
@@ -84,6 +90,7 @@
       [Preparation snapshots sources under a short session lock, reads objects without that lock, and rechecks the original source pointers and complete segment coverage before committing a plan. Per-batch reads use windows of at most sixteen one-MiB objects under a running byte budget. Admission beyond the snapshot range stays safe.],
       [Publication admits a #term("term-write-attempt") under the session lock, commits it, then uploads and verifies outside the lock and replaces pointers only after a locked recheck of the fence and the plan. A crash or uncertain PUT leaves a durable plan for retry, an inventoried key and an attempt that blocks erasure completion until the host proves it quiescent. Adapters still bound their external I/O. The archive operation reports true for publication or durable deferral and false for no work or a snapshot invalidated by a competing worker.],
       [The segment object is gzip-compressed newline-delimited JSON, a versioned session and range header followed by the unchanged encoded batches. Retired keys are eligible for immediate cleanup in passes of at most eight. The reclaim operation rechecks that neither batches nor an active plan reference a key, and later deletion reconciliation follows the host interval.],
+      [Each archive operation takes the session that waited longest since its last upload or its last try, and the reclaim operation takes the key tried longest ago, untried keys first. The time of the try commits before any archive work or remote call, so a failure cannot leave an item at the head of its queue. A session with a plan is due without being idle again.],
       [Old per-batch objects stay readable and become eligible for idle compaction. A host that must avoid temporary per-batch objects does not run the per-batch archive worker. #adr(9)],
     )
   ])

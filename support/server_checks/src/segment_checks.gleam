@@ -418,6 +418,14 @@ fn archival_takes_turns(
   store: server.ObjectStore,
   root: String,
 ) -> Nil {
+  // A retry waits behind the sessions already due, not behind later arrivals.
+  drain(db, store)
+  let failed = one_batch(db, "failed")
+  let assert Error(server.Storage(server.Unavailable)) =
+    server.archive_segment_next(db, refusing(store, failed), 0)
+  let later = one_batch(db, "later")
+  let assert Ok(True) = server.archive_segment_next(db, store, 0)
+  assert pending(db, "failed") == 0 && pending(db, "later") == 1
   let refused = one_batch(db, "refused")
   let damaged = one_batch(db, "damaged")
   let healthy = [one_batch(db, "healthy"), one_batch(db, "healthy")]
@@ -433,13 +441,12 @@ fn archival_takes_turns(
   assert list.contains(results, Error(server.Storage(server.Unavailable)))
   assert list.contains(results, Error(server.CorruptArchive))
   assert pending(db, "healthy") == 0
-  // The refused session keeps its plan and finishes once uploads work again.
+  // The refused session keeps its plan and finishes once uploads work again,
+  // without waiting to be idle.
   assert pending(db, "refused") == 1
-  list.each(list.repeat(Nil, 2), fn(_) {
-    server.archive_segment_next(db, store, 0)
-  })
+  let assert Ok(True) = server.archive_segment_next(db, store, 3600)
   assert pending(db, "refused") == 0
-  erase_all(db, root, [refused, damaged, ..healthy])
+  erase_all(db, root, [failed, later, refused, damaged, ..healthy])
 }
 
 fn batch_archival_takes_turns(

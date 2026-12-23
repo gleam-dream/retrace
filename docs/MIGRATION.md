@@ -285,6 +285,28 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   0.1.x clients drain before the host upgrade where those recordings matter.
 - **Browser storage** needs no migration: the IndexedDB schema is unchanged.
 
+## After 0.2.0: archive queues (`retrace_server`, not yet released)
+
+`archive_segment_next`, `archive_next` and `reclaim_next` now give every session or object key its
+turn, so one that keeps failing no longer blocks the others. They record each try in two new
+nullable columns: `archive_tried_at` on `retrace_sessions` and `delete_tried_at` on
+`retrace_archive_objects`. No existing value changes.
+
+**Run `migrate` before you start the new version.** Without the columns these three operations
+return a `Database` error and change nothing. Opening sessions, uploads, reads and erasure do not
+use the columns. Adding them takes a short exclusive lock on each table, so `migrate` waits for open
+transactions on it.
+
+**While old and new versions share the database**, both work and neither can lose a recording. The
+old version ignores the columns. It still stops at an item that keeps failing, while the new version
+moves on, so the old workers keep returning that error until you stop them. Going back to the old
+version needs no schema change.
+
+**In your worker loop**, keep calling after an error. The call that fails returns the error of its
+own session or key, and the next call takes another one. Sessions are archived in the order in which
+they started waiting: since their last upload, or since their last try. `archive_next` therefore
+alternates between sessions instead of finishing one first.
+
 ## Core (`retrace`)
 
 `retrace` 0.2.0 only adds to `retrace/wire`: `Metadata`, `Grant`, `Upload`,
