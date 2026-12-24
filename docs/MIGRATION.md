@@ -9,6 +9,8 @@
 - **`viewer.EventLabel` and the `label_event` field of `viewer.Config` are removed.** The viewer
   shows the label the replay module gives each event, or the event kind when that is empty. That
   was already the default of `viewer.new`. To change a label, change `label` in your replay module.
+  The new label applies to recordings of builds that contain the change. The viewer can no longer
+  relabel recordings of older builds.
 
 # Migrating `retrace_frontend` from 0.2 to 0.3
 
