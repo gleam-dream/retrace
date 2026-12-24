@@ -510,8 +510,9 @@ const chunk_select =
   "SELECT c.session_id,c.start_sequence,c.payload,c.digest,c.object_key,c.end_sequence,c.archive_format,a.digest FROM retrace_chunks c LEFT JOIN retrace_archive_objects a ON a.object_key=c.object_key"
 
 /// Take one turn: archive one pending batch of the session that is due longest.
-/// Call it again while it returns `Some`. `None` means that nothing is due, and an
-/// error that you should wait.
+/// Call it again while it returns `Some`, and wait after `None` or an error. `None`
+/// means that nothing is due, or only a session whose row a transaction of yours
+/// locks with `FOR UPDATE`. That one keeps its place.
 ///
 /// After `ArchiveRefused`, `ArchiveDamaged` or an error the session waits as long as
 /// its last batch is old, at least a minute and at most an hour, so it holds back no
