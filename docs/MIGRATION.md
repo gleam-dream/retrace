@@ -312,11 +312,23 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
 
   // After: one loop
   case retrace_server.delete_next(db, eraser, interval) {
+    Ok(Some(retrace_server.ObjectTried(outcome: retrace_server.DeleteRefused, ..) as turn)) -> {
+      report(turn)
+      work_again()
+    }
     Ok(Some(_)) -> work_again()
     Ok(None) | Error(_) -> wait()
   }
   ```
 
+- **If you only used `reclaim_next`, you now need a `quiesced` function too.** `delete_next` takes an
+  `Eraser(remove, quiesced)`, also for replaced objects of live recordings. It asks `quiesced` about each
+  upload that failed or whose outcome is unknown. If it always answers `MayPublish`, those objects are
+  never deleted. The [server README](../packages/retrace_server/README.md#erasure-and-uploads-with-an-unknown-outcome)
+  describes a safe policy.
+- **Report `DeleteRefused`.** The store answered that it did not delete, for example because the credentials
+  expired. The result is an `Ok`, so a loop that only watches for errors does not notice that nothing is
+  deleted.
 - **Ask `erasure_status` whether a request is done**, after `fence` and later for each request that is
   still open. The result of a turn is lost when your process stops before it reads it.
 - **`erase` returns `Ok(None)` for a session that is not fenced**, not `Error(Conflict)`, and otherwise

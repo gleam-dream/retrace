@@ -141,7 +141,9 @@ pub type DeleteOutcome {
   /// The host could not say that every upload to this key is over, so nothing
   /// was deleted. The object gets another turn.
   UploadStillOpen
-  /// The store answered that it did not delete. The object gets another turn.
+  /// The store answered that it did not delete, for example because the
+  /// credentials expired. The object gets another turn. Report it: this is no
+  /// error, and without a change on your side it can repeat for ever.
   DeleteRefused
 }
 

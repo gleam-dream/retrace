@@ -4,6 +4,8 @@
 
 Recorded on 2026-12-23. The behavior is exercised by `support/server_checks` (`quiescence_checks`) through `dev/server-check.sh`. It supersedes the statement in [ADR 0019](0019-complete-erasure-only-after-uploads-quiesce.md) that `quiesced` runs inside the session lock.
 
+[ADR 0026](0026-delete-one-object-per-turn-and-compute-the-end.md) replaced a part of this before any release. A turn handles one object, so there is no pass of eight keys and no limit of five seconds. No transaction completes a session, and no repeat reopens one. What remains is that no transaction and no lock is held while the host or the store is asked, and that each answer of the host is recorded by itself.
+
 ## Decision
 
 An erasure pass asks the host and deletes objects outside any transaction. Each answer of the host is recorded by itself, before the first deletion. After the deletions, one short transaction under the session lock marks the deleted keys, counts what is left and completes the session when nothing is.
@@ -23,5 +25,3 @@ When a worker dies between a deletion and its mark, the key is deleted again. Tw
 Calls of `quiesced` and `remove` for one session can overlap, so the host's functions must allow it.
 
 `quiesced` may now take time, but a pass calls it for each open attempt in turn.
-
-Superseded in part by [ADR 0026](0026-delete-one-object-per-turn-and-compute-the-end.md): a turn handles one object, and no step completes a session.

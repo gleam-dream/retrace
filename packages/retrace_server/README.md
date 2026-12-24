@@ -90,7 +90,8 @@ finishes inside the calling process, and leaves an `InFlight` one unproven.
 `fence` only marks the session, so it works at any isolation level of your transaction. `delete_next` does the rest,
 one bounded turn at a time: some recording rows, or one object. A worker needs no other rule than its result:
 
-- `Ok(Some(turn))`: one thing was handled, and `turn` names it. Call again.
+- `Ok(Some(turn))`: one thing was handled, and `turn` names it. Call again. Also report an outcome of `DeleteRefused`:
+  the store refused, for example because the credentials expired, and this is not an `Error`.
 - `Ok(None)`: nothing is due. Wait.
 - `Error(_)`: the store or the database did not answer. Wait.
 
