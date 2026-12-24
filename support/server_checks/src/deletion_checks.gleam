@@ -26,6 +26,7 @@ pub fn run(db: pog.Connection) -> Nil {
     }),
   )
   rows_go_in_bounded_steps(db)
+  one_session_is_found_by_an_index(db)
   failed_objects_delay_only_themselves(db)
   slow_answers_lose_nothing(db)
   two_workers_finish_together(db)
@@ -158,6 +159,26 @@ fn rows_turns(db: pog.Connection, eraser: server.Eraser) -> List(String) {
     Ok(Some(server.RowsCleared(id, _))) -> [id, ..rows_turns(db, eraser)]
     _ -> []
   }
+}
+
+// The last row step and its foreign-key check look for one session's objects.
+fn one_session_is_found_by_an_index(db: pog.Connection) -> Nil {
+  let assert Error(pog.TransactionRolledBack(plan)) =
+    pog.transaction(db, fn(tx) {
+      list.each(
+        [
+          "INSERT INTO retrace_sessions(id,user_ref,metadata) SELECT 'many-'||n,'','' FROM generate_series(1,3000) n",
+          "INSERT INTO retrace_archive_objects(object_key,session_id,start_sequence,end_sequence,digest,state) SELECT id||'/0',id,0,1,'d','current' FROM retrace_sessions WHERE id LIKE 'many-%'",
+          "ANALYZE retrace_archive_objects",
+        ],
+        exec(tx, _),
+      )
+      Error(texts(
+        tx,
+        "EXPLAIN SELECT 1 FROM retrace_archive_objects WHERE session_id='many-7'",
+      ))
+    })
+  assert !list.any(plan, string.contains(_, "Seq Scan"))
 }
 
 // Every other object goes, each call handles one, and each result names it.
