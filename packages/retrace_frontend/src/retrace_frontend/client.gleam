@@ -13,23 +13,11 @@ import retrace/wire
 pub type Client
 
 pub type Config {
-  Config(endpoint: String, queue_name: String, max_items: Int, max_bytes: Int)
+  Config(queue_name: String, max_items: Int, max_bytes: Int)
 }
 
 pub type Status {
   Status(queued: Int, acknowledged: Int, detail: String)
-}
-
-pub fn start(config: Config, on_status: fn(Status) -> Nil) -> Client {
-  start_runtime(
-    config.endpoint,
-    config.queue_name,
-    config.max_items,
-    config.max_bytes,
-    fn(queued, acknowledged, detail) {
-      on_status(Status(queued, acknowledged, detail))
-    },
-  )
 }
 
 /// Ask the collector to open a session for `metadata`. `opened` receives the
@@ -74,15 +62,6 @@ pub fn enqueue(
   }
 }
 
-@external(javascript, "../client_ffi.mjs", "start")
-fn start_runtime(
-  endpoint: String,
-  name: String,
-  max_items: Int,
-  max_bytes: Int,
-  on_status: fn(Int, Int, String) -> Nil,
-) -> Client
-
 @external(javascript, "../client_ffi.mjs", "openSession")
 fn open_runtime(
   client: Client,
@@ -118,7 +97,8 @@ pub fn browser_storage() -> Storage
 @external(javascript, "../client_ffi.mjs", "httpTransport")
 pub fn http_transport(endpoint: String) -> Transport
 
-/// Advanced entrypoint; the caller selects persistence and upload policy.
+/// Start delivery with the given persistence and collector connection, such as
+/// `browser_storage()` and `http_transport(endpoint)`.
 pub fn start_with(
   config: Config,
   storage: Storage,

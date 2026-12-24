@@ -38,7 +38,7 @@ const failure = (reason) => (reply) => {
   reply(ErrorResult(new consumer.Unavailable(reason)));
   return () => {};
 };
-const config = () => new client.Config("unused", "typed-consumer", 4, 10000);
+const config = () => new client.Config("typed-consumer", 4, 10000);
 function batch() {
   const origin = new Origin("typed-session", "stock-v1");
   return new Batch(

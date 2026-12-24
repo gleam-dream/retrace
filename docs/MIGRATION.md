@@ -1,3 +1,18 @@
+# Migrating `retrace_frontend` after 0.3 (not yet released)
+
+- **`client.Config` has no `endpoint`.** Only `client.start` read it. Remove the first argument:
+  `client.Config("basic-outbox", 100, 1_048_576)`. The collector address stays in
+  `client.http_transport(endpoint)`. Until now, `capture.start` ignored the address in `Config`.
+- **`client.start` is removed.** Call
+  `client.start_with(config, client.browser_storage(), client.http_transport(endpoint), on_status)`,
+  which does the same.
+- **`viewer.EventLabel` and the `label_event` field of `viewer.Config` are removed.** The viewer
+  shows the label the replay module gives each event, or the event kind when that is empty. That
+  was already the default of `viewer.new`. To change a label, change `label` in your replay module.
+  The new label applies to recordings of builds that contain the change. The viewer can no longer
+  relabel recordings of older builds. `label` receives the kind and the payload of an event, not its
+  number or its time, so a label that used those cannot be kept.
+
 # Migrating `retrace_frontend` from 0.2 to 0.3
 
 `retrace_frontend` 0.3.0 renames one replay type. Change its dependency to
@@ -371,6 +386,9 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   under the session lock. Now it holds no lock, so two workers can both call them. If your function
   relied on one call at a time, for example to write its own record, make it safe to repeat and to
   overlap.
+
+- **`retrace_server.NotFound` is removed.** No function returned it. Delete it from your `case`
+  expressions; a missing session is still `Unauthorized` for an upload.
 
 ## Core (`retrace`)
 

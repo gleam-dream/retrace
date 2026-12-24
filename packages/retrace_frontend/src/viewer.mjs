@@ -17,7 +17,6 @@ export function createViewer(
     listSessions,
     readRange,
     resolveArtifact,
-    labelEvent = (e) => e.label || e.kind,
     maxEntries = 5000,
     frameMode = "same-origin",
     progressive = false,
@@ -155,7 +154,7 @@ export function createViewer(
     )) {
       const button = node("button", "marker");
       button.style.left = `${((group[0].elapsed - events[0].elapsed) / Math.max(1, duration - events[0].elapsed)) * 100}%`;
-      button.title = `${format(group[0].elapsed)} · ${group.map((e) => labelEvent(e)).join(", ")}`;
+      button.title = `${format(group[0].elapsed)} · ${group.map((e) => e.label || e.kind).join(", ")}`;
       button.setAttribute("aria-label", button.title);
       if (group.length > 1) {
         button.textContent = String(group.length);
@@ -362,7 +361,7 @@ export function createViewer(
         const li = node("li"),
           button = node("button", "event-row"),
           stamp = node("time", "", format(e.elapsed)),
-          label = node("span", "", labelEvent(e)),
+          label = node("span", "", e.label || e.kind),
           seq = node("small", "", `#${e.sequence}`);
         button.append(stamp, label, seq);
         button.onclick = () => seek(e.elapsed);

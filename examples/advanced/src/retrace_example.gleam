@@ -35,7 +35,7 @@ fn init(_: Nil) -> #(Model, Effect(Message)) {
   let assert Ok(#(recording, connect)) =
     capture.start(
       metadata,
-      client.Config(api.endpoint(), "retrace-example", 2000, 8_388_608),
+      client.Config("retrace-example", 2000, 8_388_608),
       case local_archive.selected(), api.platform() {
         True, _ -> local_archive.storage()
         False, "tauri" -> tauri.storage()
