@@ -735,10 +735,11 @@ fn erasure(
 /// fenced session, or one object. Call it again while it returns `Some`. `None`
 /// means that nothing is due, and an error that you should wait.
 ///
-/// Rows never wait for the object store. Rows and first deletes share one order,
-/// the one due longest first; repeats come when neither is due. An object that
-/// could not be deleted is due again after as long as it has been listed, at least
-/// a minute and at most an hour, so it holds back no other.
+/// Rows never wait for the object store. When rows and first deletes are both due,
+/// each is equally likely to be next, and within a kind the one due longest goes
+/// first. Repeats come when neither is due. An object that could not be deleted is
+/// due again after as long as it has been listed, at least a minute and at most an
+/// hour, so it holds back no other.
 ///
 /// The objects of a fenced session are deleted again every `interval_seconds`,
 /// which covers a restored backup and an upload that the host wrongly called over.
@@ -747,44 +748,50 @@ pub fn delete_next(
   eraser: Eraser,
   interval_seconds: Int,
 ) -> Result(Option(Deletion), WorkerError) {
-  use rows <- database(
+  // A turn that is lost comes again after a minute.
+  let rows = fn() {
     pog.query(
-      "UPDATE retrace_tombstones SET due_at=now()+interval '1 minute' WHERE session_id=(SELECT t.session_id FROM retrace_tombstones t JOIN retrace_sessions s ON s.id=t.session_id WHERE t.due_at<=now() AND t.due_at<=coalesce((SELECT min(due_at) FROM retrace_deletion_objects WHERE deleted_at IS NULL),'infinity') ORDER BY t.due_at LIMIT 1 FOR UPDATE OF t SKIP LOCKED) RETURNING session_id",
+      "UPDATE retrace_tombstones SET due_at=now()+interval '1 minute' WHERE session_id=(SELECT t.session_id FROM retrace_tombstones t JOIN retrace_sessions s ON s.id=t.session_id WHERE t.due_at<=now() ORDER BY t.due_at LIMIT 1 FOR UPDATE OF t SKIP LOCKED) RETURNING session_id",
     )
-    |> first(decode.field(0, decode.string, decode.success), db),
+    |> first(
+      decode.field(0, decode.string, fn(id) { decode.success(Rows(id)) }),
+      db,
+    )
+  }
+  let new = fn() {
+    claim_object(db, "deleted_at IS NULL AND due_at<=now() ORDER BY due_at", [])
+  }
+  let repeat = fn() {
+    claim_object(
+      db,
+      "deleted_at IS NOT NULL AND due_at<=now() ORDER BY due_at",
+      [],
+    )
+  }
+  let order = case int.random(2) {
+    0 -> [rows, new, repeat]
+    _ -> [new, rows, repeat]
+  }
+  use claimed <- database(
+    list.fold(order, Ok(None), fn(found, claim) {
+      case found {
+        Ok(None) -> claim()
+        _ -> found
+      }
+    }),
   )
-  case rows {
-    Some(id) -> {
+  case claimed {
+    None -> Ok(None)
+    Some(Rows(id)) -> {
       use _ <- database(clear_rows(db, id))
       use state <- database(erasure(db, id))
       Ok(Some(RowsCleared(id, option.unwrap(state, Erasing))))
     }
-    None -> {
-      use new <- database(
-        claim_object(
-          db,
-          "deleted_at IS NULL AND due_at<=now() ORDER BY due_at",
-          [],
-        ),
-      )
-      use object <- database(case new {
-        Some(_) -> Ok(new)
-        None ->
-          claim_object(
-            db,
-            "deleted_at IS NOT NULL AND due_at<=now() ORDER BY due_at",
-            [],
-          )
-      })
-      case object {
-        None -> Ok(None)
-        Some(object) -> {
-          let interval = Some(int.max(interval_seconds, 1))
-          use outcome <- result.try(delete_object(db, eraser, object, interval))
-          use state <- database(erasure(db, object.session_id))
-          Ok(Some(ObjectTried(object.session_id, object.key, outcome, state)))
-        }
-      }
+    Some(Object(id, key)) -> {
+      let interval = Some(int.max(interval_seconds, 1))
+      use outcome <- result.try(delete_object(db, eraser, id, key, interval))
+      use state <- database(erasure(db, id))
+      Ok(Some(ObjectTried(id, key, outcome, state)))
     }
   }
 }
@@ -805,17 +812,17 @@ pub fn erase(
       case cleared {
         True -> Ok(Nil)
         False -> {
-          use object <- database(
+          use claimed <- database(
             claim_object(
               db,
               "session_id=$1 ORDER BY deleted_at IS NOT NULL,due_at",
               [id],
             ),
           )
-          case object {
-            None -> Ok(Nil)
-            Some(object) ->
-              delete_object(db, eraser, object, None) |> result.replace(Nil)
+          case claimed {
+            Some(Object(_, key)) ->
+              delete_object(db, eraser, id, key, None) |> result.replace(Nil)
+            _ -> Ok(Nil)
           }
         }
       }
@@ -894,7 +901,9 @@ fn clear_rows(db: pog.Connection, id: String) -> Result(Bool, pog.QueryError) {
   }
 }
 
-type Object {
+/// What one call takes a turn for.
+type Claim {
+  Rows(session_id: String)
   Object(session_id: String, key: String)
 }
 
@@ -904,7 +913,7 @@ fn claim_object(
   db: pog.Connection,
   which: String,
   parameters: List(String),
-) -> Result(Option(Object), pog.QueryError) {
+) -> Result(Option(Claim), pog.QueryError) {
   let decoder = {
     use session <- decode.field(0, decode.string)
     use key <- decode.field(1, decode.string)
@@ -927,7 +936,8 @@ fn claim_object(
 fn delete_object(
   db: pog.Connection,
   eraser: Eraser,
-  object: Object,
+  session_id: String,
+  key: String,
   interval: Option(Int),
 ) -> Result(DeleteOutcome, WorkerError) {
   use uploads <- database(
@@ -935,8 +945,8 @@ fn delete_object(
       attempt_select
       <> " WHERE session_id=$1 AND object_key=$2 AND state IN ('in_flight','failed') ORDER BY attempt_id",
     )
-    |> pog.parameter(pog.text(object.session_id))
-    |> pog.parameter(pog.text(object.key))
+    |> pog.parameter(pog.text(session_id))
+    |> pog.parameter(pog.text(key))
     |> rows(attempt_decoder(), db),
   )
   use over <- database(
@@ -950,22 +960,22 @@ fn delete_object(
     }),
   )
   use <- bool.guard(list.contains(over, False), Ok(UploadStillOpen))
-  case eraser.remove(object.key) {
+  case eraser.remove(key) {
     Ok(_) | Error(Missing) -> {
       // Only the objects of a fenced session are deleted again.
       use _ <- database(
         pog.query(
           "UPDATE retrace_deletion_objects SET deleted_at=coalesce(deleted_at,now()),due_at=CASE WHEN EXISTS(SELECT 1 FROM retrace_tombstones WHERE session_id=$1) THEN coalesce(now()+$3*interval '1 second',due_at) ELSE 'infinity' END WHERE session_id=$1 AND object_key=$2",
         )
-        |> pog.parameter(pog.text(object.session_id))
-        |> pog.parameter(pog.text(object.key))
+        |> pog.parameter(pog.text(session_id))
+        |> pog.parameter(pog.text(key))
         |> pog.parameter(pog.nullable(pog.int, interval))
         |> execute(db),
       )
       Ok(ObjectDeleted)
     }
     Error(Refused) | Error(InvalidObject) -> Ok(DeleteRefused)
-    Error(Unavailable) -> Error(StoreUnanswered(object.session_id, object.key))
+    Error(Unavailable) -> Error(StoreUnanswered(session_id, key))
   }
 }
 

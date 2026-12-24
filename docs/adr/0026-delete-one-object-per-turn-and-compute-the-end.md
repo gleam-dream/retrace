@@ -14,6 +14,8 @@ Whether a session is erased is not stored. It is erased when it is fenced, its s
 
 Rows go before the session's objects, at most 500 batches and 16 MiB per turn.
 
+When rows and first deletes are both due, each is equally likely to be next. Within a kind, the one due longest goes first. Repeats come when neither is due.
+
 An upload that the store refused is over. The host is not asked about it.
 
 `migrate` recognizes its schema by a version in `retrace_schema`, and an upgrade is one statement that ends by writing it. `migrate` waits up to a day for it, because the 5 seconds that Pog waits by default are too few for a large database.
@@ -26,7 +28,9 @@ A stored flag for "finished" has to be set by one particular step. That step can
 
 Rows depend on no object store, so they need not wait for one. One transaction for all rows does not fit: a recording of about 1 GB took 8 to 25 seconds, and the pool drops a connection after five.
 
-An object that could not be deleted is due again after as long as it has been listed, between a minute and an hour. Because first deletes and row steps go in the order in which they are due, neither failing objects nor new requests can hold back the other.
+An object that could not be deleted is due again after as long as it has been listed, between a minute and an hour. So failing objects do not hold back other objects.
+
+One common order for rows and first deletes was tried first. With the store down, 300 replaced objects that were due earlier failed one after another before the first rows of a new request went. With equal chances, neither kind waits for the other, however many are due. This needs no stored state and no further database privilege.
 
 ## Consequences
 

@@ -26,6 +26,7 @@ pub fn run(db: pog.Connection) -> Nil {
     }),
   )
   rows_go_in_bounded_steps(db)
+  rows_do_not_wait_for_due_objects(db)
   one_session_is_found_by_an_index(db)
   failed_objects_delay_only_themselves(db)
   slow_answers_lose_nothing(db)
@@ -159,6 +160,25 @@ fn rows_turns(db: pog.Connection, eraser: server.Eraser) -> List(String) {
     Ok(Some(server.RowsCleared(id, _))) -> [id, ..rows_turns(db, eraser)]
     _ -> []
   }
+}
+
+// Many replaced objects were due before the request came, and the store is down.
+fn rows_do_not_wait_for_due_objects(db: pog.Connection) -> Nil {
+  exec(
+    db,
+    "INSERT INTO retrace_deletion_objects(session_id,object_key,due_at) SELECT 'backlog','backlog/'||n,now()-interval '1 hour' FROM generate_series(1,300) n",
+  )
+  let id = fenced(db, 1)
+  let down = removing(fn(_) { Error(server.Unavailable) })
+  // Each call takes the rows with a chance of one half.
+  let turns =
+    list.map(list.repeat(Nil, 50), fn(_) { server.delete_next(db, down, 3600) })
+  assert list.contains(turns, Ok(Some(server.RowsCleared(id, server.Erasing))))
+  exec(db, "DELETE FROM retrace_deletion_objects WHERE session_id='backlog'")
+  let _ = drain(db, removing(fn(_) { Ok(Nil) }))
+  time_passes(db, 3600)
+  let _ = drain(db, removing(fn(_) { Ok(Nil) }))
+  assert is_erased(db, id)
 }
 
 // The last row step and its foreign-key check look for one session's objects.
@@ -311,7 +331,7 @@ fn rows_of_new_requests_do_not_starve_objects(db: pog.Connection) -> Nil {
   let working = removing(fn(_) { Ok(Nil) })
   let _ = drain(db, working)
   let turns =
-    list.map(list.repeat(Nil, 40), fn(_) {
+    list.map(list.repeat(Nil, 60), fn(_) {
       time_passes(db, 10)
       let _ = fenced(db, 1)
       server.delete_next(db, working, 3600)
@@ -323,7 +343,7 @@ fn rows_of_new_requests_do_not_starve_objects(db: pog.Connection) -> Nil {
         _ -> False
       }
     })
-  assert objects >= 10 && objects <= 30
+  assert objects >= 10 && objects <= 50
   let _ = drain(db, working)
   Nil
 }
@@ -526,9 +546,18 @@ fn released_database_is_upgraded() -> Nil {
       "INSERT INTO retrace_sessions(id,user_ref,metadata) VALUES('open','person','{}'),('fenced','person','{}')",
       "INSERT INTO retrace_chunks(session_id,start_sequence,end_sequence,payload,digest,object_key) VALUES('fenced',0,1,'x','d','fenced/0')",
       "INSERT INTO retrace_archive_objects(object_key,session_id,start_sequence,end_sequence,digest,state) VALUES('open/current','open',0,2,'d','current'),('open/replaced','open',0,1,'d','retired'),('open/never-uploaded','open',1,2,'d','retired')",
+      "INSERT INTO retrace_archive_objects(object_key,session_id,start_sequence,end_sequence,digest,state,last_deleted_at) SELECT 'open/'||k,'open',0,1,'d','retired',now() FROM unnest(ARRAY['gone','late-upload','open-upload']) k",
       "INSERT INTO retrace_tombstones(session_id,reconciled_at) VALUES('fenced',NULL),('finished',now()),('missed-a-key',now())",
       "INSERT INTO retrace_deletion_objects VALUES('fenced','fenced/0',NULL),('fenced','fenced/uploaded',NULL),('finished','finished/0',now()),('missed-a-key','missed-a-key/0',now())",
-      "INSERT INTO retrace_write_attempts(session_id,object_key,state,resolved_at) SELECT split_part(k,'/',1),k,'completed',now() FROM unnest(ARRAY['open/current','open/replaced','fenced/uploaded','finished/0','missed-a-key/0','missed-a-key/1']) k",
+      "INSERT INTO retrace_write_attempts(session_id,object_key,state,resolved_at) SELECT split_part(k,'/',1),k,'completed',now() FROM unnest(ARRAY['open/current','open/replaced','open/gone','open/late-upload','open/open-upload','fenced/uploaded','finished/0','missed-a-key/0','missed-a-key/1']) k",
+    ],
+    exec(old, _),
+  )
+  list.each(
+    [
+      "UPDATE retrace_write_attempts SET resolved_at=now()-interval '1 hour' WHERE object_key='open/gone'",
+      "UPDATE retrace_write_attempts SET resolved_at=now()+interval '1 hour' WHERE object_key='open/late-upload'",
+      "UPDATE retrace_write_attempts SET state='failed',failed_at=now(),resolved_at=NULL WHERE object_key='open/open-upload'",
     ],
     exec(old, _),
   )
@@ -540,7 +569,16 @@ fn released_database_is_upgraded() -> Nil {
       old,
       "SELECT object_key FROM retrace_deletion_objects WHERE deleted_at IS NULL ORDER BY object_key",
     )
-    == ["fenced/uploaded", "missed-a-key/1", "open/replaced"]
+    == [
+      "fenced/uploaded", "missed-a-key/1", "open/late-upload",
+      "open/open-upload", "open/replaced",
+    ]
+  // The object that 0.2.0 deleted after its upload ended waits for a fence.
+  assert texts(
+      old,
+      "SELECT object_key FROM retrace_deletion_objects WHERE due_at='infinity'",
+    )
+    == ["open/gone"]
   assert texts(old, "SELECT id||user_ref FROM retrace_sessions ORDER BY id")
     == ["fenced", "openperson"]
   assert is_erased(old, "finished")
