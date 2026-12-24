@@ -101,7 +101,8 @@ pub type Quiescence {
 /// What deletion needs from the host: object removal, and the host's own
 /// decision on each attempt that might still publish. Both run outside any
 /// transaction. Two workers can call them at the same time for one object, so
-/// both must allow that.
+/// both must allow that. `Missing` from `remove` counts as deleted, so return it
+/// only when the store says that this object does not exist.
 pub type Eraser {
   Eraser(
     remove: fn(String) -> Result(Nil, StorageError),

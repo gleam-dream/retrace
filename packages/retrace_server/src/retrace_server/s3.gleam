@@ -75,7 +75,7 @@ pub fn create(
   }
 }
 
-/// Idempotent deletion adapter.
+/// Idempotent deletion adapter. An object that does not exist counts as deleted.
 pub fn remove(
   credentials: bucket.Credentials,
   name: String,
@@ -86,8 +86,12 @@ pub fn remove(
     |> delete_object.build(credentials)
     |> send,
   )
-  case response.status {
-    204 | 404 -> Ok(Nil)
-    _ -> Error(failure(response))
+  case delete_object.response(response) {
+    Ok(_) -> Ok(Nil)
+    Error(bucket.S3Error(404, bucket.ErrorObject(code: "NoSuchKey", ..))) ->
+      Ok(Nil)
+    // Any other 404, such as a missing bucket, says nothing about the object.
+    Error(_) if response.status == 404 -> Error(Refused)
+    Error(_) -> Error(failure(response))
   }
 }

@@ -33,12 +33,15 @@ pub fn run() -> Nil {
     let key = int.to_string(status)
     assert store.put(key, <<1>>) == Error(expected)
     assert store.get(key) == Error(expected)
+    // A 404 without a reason does not show that the object is gone.
     assert s3.remove(credentials, "checks", key)
-      == case status {
-        404 -> Ok(Nil)
-        _ -> Error(expected)
-      }
+      == Error(case status {
+        404 -> Refused
+        _ -> expected
+      })
   })
+  assert s3.remove(credentials, "checks", "404.NoSuchBucket") == Error(Refused)
+  assert s3.remove(credentials, "checks", "404.NoSuchKey") == Ok(Nil)
   assert s3.remove(credentials, "checks", "204") == Ok(Nil)
   io.println("PASS S3 refusals, missing objects and answers that are not final")
 }

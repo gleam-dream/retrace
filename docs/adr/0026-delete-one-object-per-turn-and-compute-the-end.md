@@ -39,3 +39,5 @@ A successful upload under a key without an upload record would be missed. Every 
 The upgrade locks the tables until it ends. It took 14 to 18 seconds for 1.8 million archive objects, 2 million uploads and 200,000 fences.
 
 An older worker fails on the new tables: its transaction that publishes a segment and its deletion queries end in an error. So all of them stop before `migrate`.
+
+A 404 to a delete counts as deleted only with the S3 code `NoSuchKey`. A missing bucket is a 404 too, and a wrong bucket name must not end an erasure.
