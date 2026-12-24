@@ -1,5 +1,5 @@
 //// Turns of archiving: whose turn is next, and what the failure of one session
-//// leaves alone. The store is a function of each check.
+//// leaves alone. Objects are files, and a check wraps the store to make it fail.
 
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -12,11 +12,14 @@ import pog
 import retrace
 import retrace/wire
 import retrace_server as server
+import retrace_server/directory
 
 type Archive =
   fn(server.ObjectStore) -> Result(Option(server.Archival), server.WorkerError)
 
-pub fn run(db: pog.Connection) -> Nil {
+pub fn run(db: pog.Connection, root: String) -> Nil {
+  let store = directory.store(root)
+  let eraser = server.Eraser(directory.remove(root, _), directory.quiesced)
   let batch = server.archive_next(db, _)
   let segment = server.archive_segment_next(db, _, 0)
   // Sessions of other checks must not get the turns below, nor these sessions
@@ -24,23 +27,23 @@ pub fn run(db: pog.Connection) -> Nil {
   fence_all(db)
   // Segments first: a batch that `archive_next` archived is work for a segment.
   list.each([segment, batch], fn(archive) {
-    failing_session_delays_only_itself(db, archive)
-    result_names_the_session(db, archive)
-    recovered_session_is_archived_after_its_wait(db, archive)
-    wait_grows_to_an_hour(db, archive)
-    active_recording_gets_its_turns(db, archive)
-    two_workers_take_two_sessions(db, archive)
-    lost_choice_takes_the_next_session(db, archive)
-    open_upload_does_not_delay_the_others(db, archive)
-    turn_does_not_fail_a_host_transaction(db, archive)
+    failing_session_delays_only_itself(db, store, archive)
+    result_names_the_session(db, store, archive)
+    recovered_session_is_archived_after_its_wait(db, store, archive)
+    wait_grows_to_an_hour(db, store, archive)
+    active_recording_gets_its_turns(db, store, archive)
+    two_workers_take_two_sessions(db, store, archive)
+    lost_choice_takes_the_next_session(db, store, archive)
+    open_upload_does_not_delay_the_others(db, store, archive)
+    turn_does_not_fail_a_host_transaction(db, store, archive)
   })
   fence_all(db)
-  damaged_segment_does_not_keep_batches_in_the_database(db)
+  damaged_segment_does_not_keep_batches_in_the_database(db, store)
   // Its damaged session would be due again in the checks below.
   fence_all(db)
-  late_publication_loses_no_batch(db)
-  changed_session_is_due_again_at_once(db)
-  unfinished_plan_does_not_wait_for_an_idle_session(db)
+  late_publication_loses_no_batch(db, store, eraser)
+  changed_session_is_due_again_at_once(db, store)
+  unfinished_plan_does_not_wait_for_an_idle_session(db, store)
   fence_all(db)
   io.println(
     "PASS archive turns: a failing session is tried once and holds back nobody, results that name the session, recovery after the wait, waits from a minute to an hour, an active recording among new sessions, two workers, a choice that another worker took, an upload in an open host transaction, a host transaction at repeatable read, separate turns for batches and segments, a publication after another worker's, a session that changed during its turn and an unfinished plan of an active session",
@@ -98,8 +101,11 @@ fn session(db: pog.Connection) -> String {
 }
 
 /// A store that answers uploads for this session with an error.
-fn failing(id: String, error: server.StorageError) -> server.ObjectStore {
-  let store = opened.memory()
+fn failing(
+  store: server.ObjectStore,
+  id: String,
+  error: server.StorageError,
+) -> server.ObjectStore {
   server.ObjectStore(..store, put: fn(key, bytes) {
     case string.contains(key, id) {
       True -> Error(error)
@@ -128,13 +134,14 @@ fn attempts(db: pog.Connection, id: String) -> Int {
 // the healthy sessions are archived.
 fn failing_session_delays_only_itself(
   db: pog.Connection,
+  store: server.ObjectStore,
   archive: Archive,
 ) -> Nil {
   list.each([server.Unavailable, server.Refused], fn(error) {
     let bad = session(db)
     let healthy = [session(db), session(db)]
-    let store = failing(bad, error)
-    let turns = list.map(list.repeat(Nil, 8), fn(_) { archive(store) })
+    let refusing = failing(store, bad, error)
+    let turns = list.map(list.repeat(Nil, 8), fn(_) { archive(refusing) })
     assert list.drop(turns, 1)
       == list.append(
         list.map(healthy, fn(id) {
@@ -144,23 +151,26 @@ fn failing_session_delays_only_itself(
       )
     assert attempts(db, bad) == 1
     opened.time_passes(db, 60)
-    assert drain(archive, opened.memory()) == [archived(bad)]
+    assert drain(archive, store) == [archived(bad)]
   })
 }
 
 // Every result names its session: refused, unanswered, damaged and fenced.
-fn result_names_the_session(db: pog.Connection, archive: Archive) -> Nil {
+fn result_names_the_session(
+  db: pog.Connection,
+  store: server.ObjectStore,
+  archive: Archive,
+) -> Nil {
   let id = session(db)
   let assert [Ok(server.Archival(named, server.ArchiveRefused(key)))] =
-    drain(archive, failing(id, server.Refused))
+    drain(archive, failing(store, id, server.Refused))
   assert named == id && string.contains(key, id)
   opened.time_passes(db, 60)
   let assert [Error(server.StoreUnanswered(named, same))] =
-    drain(archive, failing(id, server.Unavailable))
+    drain(archive, failing(store, id, server.Unavailable))
   assert named == id && same == key
   opened.time_passes(db, 60)
   // The session is fenced while its upload is on the way.
-  let store = opened.memory()
   let fencing =
     server.ObjectStore(..store, put: fn(key, bytes) {
       let assert Ok(_) = server.fence(db, id)
@@ -172,11 +182,11 @@ fn result_names_the_session(db: pog.Connection, archive: Archive) -> Nil {
 
 fn recovered_session_is_archived_after_its_wait(
   db: pog.Connection,
+  store: server.ObjectStore,
   archive: Archive,
 ) -> Nil {
   let id = session(db)
-  let assert [Error(_)] = drain(archive, failing(id, server.Unavailable))
-  let store = opened.memory()
+  let assert [Error(_)] = drain(archive, failing(store, id, server.Unavailable))
   opened.time_passes(db, 50)
   assert drain(archive, store) == []
   opened.time_passes(db, 10)
@@ -185,7 +195,11 @@ fn recovered_session_is_archived_after_its_wait(
 
 // A session whose last batch is ten minutes old waits ten minutes, and one whose
 // last batch is a day old waits an hour.
-fn wait_grows_to_an_hour(db: pog.Connection, archive: Archive) -> Nil {
+fn wait_grows_to_an_hour(
+  db: pog.Connection,
+  store: server.ObjectStore,
+  archive: Archive,
+) -> Nil {
   list.each([#("10 minutes", 600), #("1 day", 3600)], fn(waits) {
     let #(age, seconds) = waits
     let id = session(db)
@@ -196,11 +210,12 @@ fn wait_grows_to_an_hour(db: pog.Connection, archive: Archive) -> Nil {
         <> "' WHERE id=$1",
       id,
     )
-    let assert [Error(_)] = drain(archive, failing(id, server.Unavailable))
+    let assert [Error(_)] =
+      drain(archive, failing(store, id, server.Unavailable))
     opened.time_passes(db, seconds - 10)
-    assert drain(archive, opened.memory()) == []
+    assert drain(archive, store) == []
     opened.time_passes(db, 20)
-    assert drain(archive, opened.memory()) == [archived(id)]
+    assert drain(archive, store) == [archived(id)]
   })
 }
 
@@ -208,10 +223,10 @@ fn wait_grows_to_an_hour(db: pog.Connection, archive: Archive) -> Nil {
 // more work comes than the worker can do. The recording still gets its turns.
 fn active_recording_gets_its_turns(
   db: pog.Connection,
+  store: server.ObjectStore,
   archive: Archive,
 ) -> Nil {
   let #(grant, recorder) = recording(db)
-  let store = opened.memory()
   let #(_, turns) =
     list.fold(list.repeat(Nil, 60), #(recorder, []), fn(state, _) {
       let recorder = add_batch(db, grant, state.0)
@@ -226,10 +241,13 @@ fn active_recording_gets_its_turns(
 }
 
 // While one worker waits for the store, every call of another gets other sessions.
-fn two_workers_take_two_sessions(db: pog.Connection, archive: Archive) -> Nil {
+fn two_workers_take_two_sessions(
+  db: pog.Connection,
+  store: server.ObjectStore,
+  archive: Archive,
+) -> Nil {
   let first = session(db)
   let second = session(db)
-  let store = opened.memory()
   let entered = process.new_subject()
   let done = process.new_subject()
   let slow =
@@ -262,11 +280,11 @@ fn two_workers_take_two_sessions(db: pog.Connection, archive: Archive) -> Nil {
 // takes the next session. `None` would say that nothing is due.
 fn lost_choice_takes_the_next_session(
   db: pog.Connection,
+  store: server.ObjectStore,
   archive: Archive,
 ) -> Nil {
   let first = session(db)
   let second = session(db)
-  let store = opened.memory()
   let done = process.new_subject()
   let assert Ok(Nil) =
     pog.transaction(db, fn(tx) {
@@ -277,7 +295,7 @@ fn lost_choice_takes_the_next_session(
       )
       let _ = process.spawn(fn() { process.send(done, archive(store)) })
       // The worker has chosen the first session and waits for this transaction.
-      assert process.receive(done, 300) == Error(Nil)
+      opened.wait_until_blocking(db, tx)
       Ok(Nil)
     })
   assert process.receive(done, 3000)
@@ -290,11 +308,11 @@ fn lost_choice_takes_the_next_session(
 // that takes this session waits for it. Another worker archives the next session.
 fn open_upload_does_not_delay_the_others(
   db: pog.Connection,
+  store: server.ObjectStore,
   archive: Archive,
 ) -> Nil {
   let #(grant, recorder) = recording(db)
   let other = session(db)
-  let store = opened.memory()
   let waiting = process.new_subject()
   let done = process.new_subject()
   let assert Ok(#(_, entry)) =
@@ -310,7 +328,7 @@ fn open_upload_does_not_delay_the_others(
           ),
         )
       let _ = process.spawn(fn() { process.send(waiting, archive(store)) })
-      assert process.receive(waiting, 300) == Error(Nil)
+      opened.wait_until_blocking(db, tx)
       let _ = process.spawn(fn() { process.send(done, archive(store)) })
       assert process.receive(done, 2000)
         == Ok(Ok(Some(server.Archival(other, server.BatchesArchived))))
@@ -326,10 +344,10 @@ fn open_upload_does_not_delay_the_others(
 // upload. At repeatable read, a change to the session's row would end it with 40001.
 fn turn_does_not_fail_a_host_transaction(
   db: pog.Connection,
+  store: server.ObjectStore,
   archive: Archive,
 ) -> Nil {
   let #(grant, recorder) = recording(db)
-  let store = opened.memory()
   let assert Ok(#(_, entry)) =
     retrace.record(recorder, wire.Event("Add", "1"), 5)
   let upload =
@@ -353,10 +371,10 @@ fn turn_does_not_fail_a_host_transaction(
 // that no segment can take. Its new batches still leave the database.
 fn damaged_segment_does_not_keep_batches_in_the_database(
   db: pog.Connection,
+  store: server.ObjectStore,
 ) -> Nil {
   let #(grant, recorder) = recording(db)
   let id = grant.session.id
-  let store = opened.memory()
   assert drain(server.archive_next(db, _), store) == [archived(id)]
   let assert Ok(_) = store.put(opened.key(grant.session, "0"), <<"damaged">>)
   let _ = add_batch(db, grant, recorder)
@@ -373,12 +391,15 @@ fn damaged_segment_does_not_keep_batches_in_the_database(
 // A worker has read its segment back and stops for longer than the wait. Another
 // worker publishes the same plan, a late batch replaces that segment, and the
 // replaced object is deleted. The first worker must not point batches at it.
-fn late_publication_loses_no_batch(db: pog.Connection) -> Nil {
+fn late_publication_loses_no_batch(
+  db: pog.Connection,
+  store: server.ObjectStore,
+  eraser: server.Eraser,
+) -> Nil {
   let #(grant, recorder) = recording(db)
   let id = grant.session.id
   let recorder = add_batch(db, grant, recorder)
   let archive = server.archive_segment_next(db, _, 0)
-  let #(store, eraser) = opened.erasable()
   let entered = process.new_subject()
   let done = process.new_subject()
   let slow =
@@ -405,16 +426,18 @@ fn delete_all(db: pog.Connection, eraser: server.Eraser) -> Nil {
   case server.delete_next(db, eraser, 3600) {
     Ok(None) -> Nil
     Ok(Some(_)) -> delete_all(db, eraser)
-    Error(_) -> panic as "the store in memory deletes every object"
+    Error(_) -> panic as "the store deletes every object"
   }
 }
 
 // While a segment turn reads a stored batch, `archive_next` archives the other
 // one. The segment turn stops, and the next call builds the segment.
-fn changed_session_is_due_again_at_once(db: pog.Connection) -> Nil {
+fn changed_session_is_due_again_at_once(
+  db: pog.Connection,
+  store: server.ObjectStore,
+) -> Nil {
   let #(grant, recorder) = recording(db)
   let id = grant.session.id
-  let store = opened.memory()
   assert drain(server.archive_next(db, _), store) == [archived(id)]
   let _ = add_batch(db, grant, recorder)
   let changing =
@@ -432,16 +455,17 @@ fn changed_session_is_due_again_at_once(db: pog.Connection) -> Nil {
 // publishes that segment, although the session is not idle.
 fn unfinished_plan_does_not_wait_for_an_idle_session(
   db: pog.Connection,
+  store: server.ObjectStore,
 ) -> Nil {
   let #(grant, recorder) = recording(db)
   let id = grant.session.id
   let assert [Error(server.StoreUnanswered(..))] =
     drain(
       server.archive_segment_next(db, _, 0),
-      failing(id, server.Unavailable),
+      failing(store, id, server.Unavailable),
     )
   let _ = add_batch(db, grant, recorder)
   opened.time_passes(db, 60)
-  assert drain(server.archive_segment_next(db, _, 3600), opened.memory())
+  assert drain(server.archive_segment_next(db, _, 3600), store)
     == [archived(id)]
 }

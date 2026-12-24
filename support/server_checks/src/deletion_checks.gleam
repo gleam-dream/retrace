@@ -16,7 +16,7 @@ import retrace
 import retrace/wire
 import retrace_server as server
 
-pub fn run(db: pog.Connection) -> Nil {
+pub fn run(db: pog.Connection, store: server.ObjectStore) -> Nil {
   // Earlier checks leave open uploads and objects that are due later. Finish
   // them, so that every turn below belongs to a check in this module.
   time_passes(db, 7200)
@@ -39,10 +39,10 @@ pub fn run(db: pog.Connection) -> Nil {
   rows_of_new_requests_do_not_starve_objects(db)
   neither_new_requests_nor_failures_starve_the_other(db)
   erased_is_final(db)
-  replaced_objects_of_a_live_recording(db)
+  replaced_objects_of_a_live_recording(db, store)
   refused_upload_is_over(db)
   fenced_again_repeats(db)
-  released_database_is_upgraded()
+  released_database_is_upgraded(store)
   io.println(
     "PASS deletion turns: bounded row steps, rows that go while many objects fail, fences without a session, one object per call, failed and slow objects that delay only themselves, two workers, fair turns, an erasure that stays finished through an outage and a second migrate, replaced objects, a refused upload, a repeat on demand and the upgrade from 0.2.0",
   )
@@ -546,7 +546,10 @@ fn erased_is_final(db: pog.Connection) -> Nil {
 
 // A segment replaces an object whose upload timed out. The recording goes on; the
 // object waits for the host's word, goes once, and is repeated only after a fence.
-fn replaced_objects_of_a_live_recording(db: pog.Connection) -> Nil {
+fn replaced_objects_of_a_live_recording(
+  db: pog.Connection,
+  store: server.ObjectStore,
+) -> Nil {
   let id = uploaded(db, 2, "1")
   let one = "sessions/" <> id <> "/0.json.gz"
   let two = "sessions/" <> id <> "/1.json.gz"
@@ -556,9 +559,8 @@ fn replaced_objects_of_a_live_recording(db: pog.Connection) -> Nil {
       <> one
       <> "'",
   )
-  let objects = opened.memory()
   let assert Ok(Some(server.Archival(_, server.BatchesArchived))) =
-    server.archive_segment_next(db, objects, 0)
+    server.archive_segment_next(db, store, 0)
   let removed = process.new_subject()
   let remove = fn(key) {
     case string.contains(key, id) {
@@ -580,7 +582,7 @@ fn replaced_objects_of_a_live_recording(db: pog.Connection) -> Nil {
   assert received(removed) == [one]
   time_passes(db, 7200)
   assert own(drain(db, proving), id) == []
-  let assert Ok([_, _]) = server.read(db, objects, id, 0)
+  let assert Ok([_, _]) = server.read(db, store, id, 0)
   let assert Ok(_) = server.fence(db, id)
   let _ = drain(db, proving)
   assert list.length(list.unique(received(removed))) == 3
@@ -655,7 +657,7 @@ fn hold_upgrade(db: pog.Connection) -> Nil {
 
 // A 0.2.0 database gets the same schema as a new one, however long that takes.
 // Finished erasures stay finished, unless an uploaded key was never listed.
-fn released_database_is_upgraded() -> Nil {
+fn released_database_is_upgraded(store: server.ObjectStore) -> Nil {
   let new = separate("new_schema")
   let assert Ok(_) = server.migrate(new)
   let old = separate("released_schema")
@@ -728,7 +730,7 @@ fn released_database_is_upgraded() -> Nil {
     old,
     "INSERT INTO retrace_chunks(session_id,start_sequence,end_sequence,payload,digest,object_key) VALUES('open',2,3,'x','d','open/2')",
   )
-  assert server.archive_next(old, opened.memory())
+  assert server.archive_next(old, store)
     == Ok(Some(server.Archival("open", server.BatchesArchived)))
   exec(old, "UPDATE retrace_schema SET version=version+1")
   let assert Error(server.UnsupportedSchema(_)) = server.migrate(old)
