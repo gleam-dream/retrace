@@ -735,9 +735,10 @@ fn erasure(
 /// fenced session, or one object. Call it again while it returns `Some`. `None`
 /// means that nothing is due, and an error that you should wait.
 ///
-/// Rows never wait for the object store. When rows and first deletes are both due,
-/// each is equally likely to be next, and within a kind the one due longest goes
-/// first. Repeats come when neither is due. An object that could not be deleted is
+/// When rows and first deletes are both due, each is equally likely to be next. So
+/// while the store is down and first deletes are due, about half of the calls still
+/// remove rows, and the others fail. Within a kind the one due longest goes first.
+/// Repeats come when neither is due. An object that could not be deleted is
 /// due again after as long as it has been listed, at least a minute and at most an
 /// hour, so it holds back no other.
 ///

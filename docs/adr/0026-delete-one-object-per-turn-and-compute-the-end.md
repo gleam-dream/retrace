@@ -34,7 +34,7 @@ Rows depend on no object store, so they need not wait for one. One transaction f
 
 An object that could not be deleted is due again after as long as it has been listed, between a minute and an hour. So failing objects do not hold back other objects.
 
-One common order for rows and first deletes was tried first. With the store down, 300 replaced objects that were due earlier failed one after another before the first rows of a new request went. With equal chances, neither kind waits for the other, however many are due. This needs no stored state and no further database privilege.
+One common order for rows and first deletes was tried first. With the store down, 300 replaced objects that were due earlier failed one after another before the first rows of a new request went. With equal chances, each kind gets about half of the turns while both are due, however many are due. So with the store down, about half of the calls fail, and a worker that waits after each failure removes rows more slowly. This needs no stored state and no further database privilege.
 
 ## Consequences
 

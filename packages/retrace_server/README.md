@@ -95,9 +95,10 @@ one bounded turn at a time: some recording rows, or one object. A worker needs n
 - `Ok(None)`: nothing is due. Wait.
 - `Error(_)`: the store or the database did not answer. Wait.
 
-Rows never wait for the object store. When rows and objects are both due, each is equally likely to be next. An object
-that could not be deleted holds back nothing else. It is due again after as long as it has been listed, at least a
-minute and at most an hour. Objects that a new segment replaced are deleted by the same turns.
+When rows and objects not yet deleted are both due, each is equally likely to be next. So while the store is down, about
+half of the calls still remove rows. The others fail, and your worker waits after each. An object that could not be
+deleted is due again after as long as it has been listed, at least a minute and at most an hour. Until then it holds
+back nothing else. Objects that a new segment replaced are deleted by the same turns.
 
 To learn whether a request is done, ask `erasure_status`: after `fence`, and later for each request that is still open.
 `Erased` means that no recording row is left and every uploaded object is deleted. It is final. A host that proves
