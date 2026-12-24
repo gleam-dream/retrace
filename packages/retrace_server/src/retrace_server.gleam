@@ -1113,7 +1113,7 @@ fn read_concurrent_values(
   concurrency: Int,
   read: fn(a) -> Result(b, Error),
 ) -> Result(List(b), Error) {
-  read_worker.run(values, concurrency, read, Storage(Unavailable))
+  read_worker.run(values, concurrency, read, fn(_) { Storage(Unavailable) })
 }
 
 fn read_page(
@@ -1586,18 +1586,20 @@ fn gather_archive(
             chunks
             |> list.take(16)
             |> list.take_while(fn(c) { c.payload == None && c.format == 1 })
-          use batches <- result.try(read_worker.run(
-            window,
-            16,
-            fn(c) {
-              read_object(store, c)
-              |> result.try(fn(loaded) {
-                batch_for_chunk(c, dict.from_list([#(c.object_key, loaded)]))
-              })
-              |> result.map_error(unreadable(c, _))
-            },
-            unreadable(chunk, Storage(Unavailable)),
-          ))
+          use batches <- result.try(
+            read_worker.run(
+              window,
+              16,
+              fn(c) {
+                read_object(store, c)
+                |> result.try(fn(loaded) {
+                  batch_for_chunk(c, dict.from_list([#(c.object_key, loaded)]))
+                })
+                |> result.map_error(unreadable(c, _))
+              },
+              unreadable(_, Storage(Unavailable)),
+            ),
+          )
           let next_bytes =
             bytes
             + list.fold(batches, 0, fn(total, batch) {

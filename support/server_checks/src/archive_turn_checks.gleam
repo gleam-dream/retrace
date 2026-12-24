@@ -43,10 +43,11 @@ pub fn run(db: pog.Connection, root: String) -> Nil {
   fence_all(db)
   late_publication_loses_no_batch(db, store, eraser)
   changed_session_is_due_again_at_once(db, store)
+  crashing_read_names_its_object(db, store)
   unfinished_plan_does_not_wait_for_an_idle_session(db, store)
   fence_all(db)
   io.println(
-    "PASS archive turns: a failing session is tried once and holds back nobody, results that name the session, recovery after the wait, waits from a minute to an hour, an active recording among new sessions, two workers, a choice that another worker took, an upload in an open host transaction, a host transaction at repeatable read, separate turns for batches and segments, a publication after another worker's, a session that changed during its turn and an unfinished plan of an active session",
+    "PASS archive turns: a failing session is tried once and holds back nobody, results that name the session, recovery after the wait, waits from a minute to an hour, an active recording among new sessions, two workers, a choice that another worker took, an upload in an open host transaction, a host transaction at repeatable read, separate turns for batches and segments, a publication after another worker's, a session that changed during its turn, a read that crashes and an unfinished plan of an active session",
   )
 }
 
@@ -448,6 +449,38 @@ fn changed_session_is_due_again_at_once(
     })
   assert server.archive_segment_next(db, changing, 0)
     == Ok(Some(server.Archival(id, server.SessionChanged)))
+  assert drain(server.archive_segment_next(db, _, 0), store) == [archived(id)]
+}
+
+// A segment turn reads two stored batches at the same time. The store crashes on
+// the second one, with an exception or with its process. The error names that one.
+fn crashing_read_names_its_object(
+  db: pog.Connection,
+  store: server.ObjectStore,
+) -> Nil {
+  let #(grant, recorder) = recording(db)
+  let id = grant.session.id
+  let _ = add_batch(db, grant, recorder)
+  assert drain(server.archive_next(db, _), store)
+    == [archived(id), archived(id)]
+  let second = opened.key(grant.session, "1")
+  let crashes = [
+    fn() { panic as "the store crashed" },
+    fn() { process.kill(process.self()) },
+  ]
+  list.each(crashes, fn(crash) {
+    let crashing =
+      server.ObjectStore(..store, get: fn(key) {
+        case key == second {
+          True -> crash()
+          False -> Nil
+        }
+        store.get(key)
+      })
+    assert drain(server.archive_segment_next(db, _, 0), crashing)
+      == [Error(server.StoreUnanswered(id, second))]
+    opened.time_passes(db, 60)
+  })
   assert drain(server.archive_segment_next(db, _, 0), store) == [archived(id)]
 }
 
