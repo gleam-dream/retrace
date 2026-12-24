@@ -127,7 +127,7 @@ fn attempts(db: pog.Connection, id: String) -> List(server.WriteAttempt) {
 fn regression(db: pog.Connection) -> Nil {
   let provider = provider()
   let #(wire.Grant(session:, ..), _) = admitted(db, "uncertain-put")
-  let assert Error(server.Storage(server.Unavailable)) =
+  let assert Error(server.StoreUnanswered(..)) =
     server.archive_segment_next(db, uncertain(provider), 0)
   assert objects(provider) == []
   // The failed return is recorded as a fact and is not proof of quiescence.
@@ -162,7 +162,8 @@ fn regression(db: pog.Connection) -> Nil {
 fn normal_completion(db: pog.Connection) -> Nil {
   let provider = provider()
   let #(wire.Grant(session:, ..), _) = admitted(db, "normal-archive")
-  let assert Ok(True) = server.archive_segment_next(db, accepting(provider), 0)
+  let assert Ok(Some(server.Archival(_, server.BatchesArchived))) =
+    server.archive_segment_next(db, accepting(provider), 0)
   assert list.length(objects(provider)) == 1
   let assert [server.WriteAttempt(state: server.Completed, ..)] =
     attempts(db, session.id)
@@ -222,8 +223,9 @@ fn worker_dies_after_dispatch(db: pog.Connection) -> Nil {
 fn paused_worker_after_fence(db: pog.Connection) -> Nil {
   let provider = provider()
   let #(wire.Grant(session:, ..), _) = admitted(db, "paused-worker")
-  let assert Error(server.Storage(server.Unavailable)) =
+  let assert Error(server.StoreUnanswered(..)) =
     server.archive_segment_next(db, uncertain(provider), 0)
+  opened.time_passes(db, 60)
   let first = puts(provider)
   // The worker reads the persisted plan, then waits on the session lock that
   // the uncommitted fence holds. It resumes only after the fence commits.
@@ -241,9 +243,10 @@ fn paused_worker_after_fence(db: pog.Connection) -> Nil {
       wait_for_lock_waiter(db, 200)
       Ok(Nil)
     })
-  let assert Ok(Error(server.Deleted)) = process.receive(result, 3000)
+  let assert Ok(Ok(Some(server.Archival(_, server.SessionChanged)))) =
+    process.receive(result, 3000)
   assert puts(provider) == first
-  let assert Ok(False) = server.archive_segment_next(db, uncertain(provider), 0)
+  let assert Ok(None) = server.archive_segment_next(db, uncertain(provider), 0)
   assert puts(provider) == first
   let assert [_] = attempts(db, session.id)
   Nil
@@ -272,13 +275,16 @@ fn multiple_attempts_and_keys(db: pog.Connection) -> Nil {
   let provider = provider()
   let #(grant, recorder) = admitted(db, "many-keys")
   let session = grant.session
-  let assert Ok(True) = server.archive_segment_next(db, accepting(provider), 0)
+  let assert Ok(Some(server.Archival(_, server.BatchesArchived))) =
+    server.archive_segment_next(db, accepting(provider), 0)
   let recorder = admit(db, grant, recorder)
-  let assert Ok(True) = server.archive_segment_next(db, accepting(provider), 0)
+  let assert Ok(Some(server.Archival(_, server.BatchesArchived))) =
+    server.archive_segment_next(db, accepting(provider), 0)
   let _ = admit(db, grant, recorder)
-  let assert Error(server.Storage(_)) =
+  let assert Error(server.StoreUnanswered(..)) =
     server.archive_segment_next(db, uncertain(provider), 0)
-  let assert Error(server.Storage(_)) =
+  opened.time_passes(db, 60)
+  let assert Error(server.StoreUnanswered(..)) =
     server.archive_segment_next(db, uncertain(provider), 0)
   assert list.length(objects(provider)) == 2
   let assert Ok(_) = server.fence(db, session.id)
@@ -310,7 +316,8 @@ fn multiple_attempts_and_keys(db: pog.Connection) -> Nil {
 fn failed_deletion_is_retryable(db: pog.Connection) -> Nil {
   let provider = provider()
   let #(wire.Grant(session:, ..), _) = admitted(db, "failed-delete")
-  let assert Ok(True) = server.archive_segment_next(db, accepting(provider), 0)
+  let assert Ok(Some(server.Archival(_, server.BatchesArchived))) =
+    server.archive_segment_next(db, accepting(provider), 0)
   let assert Ok(_) = server.fence(db, session.id)
   let failing =
     server.Eraser(fn(_) { Error(server.Unavailable) }, fn(_) {
@@ -329,7 +336,8 @@ fn failed_deletion_is_retryable(db: pog.Connection) -> Nil {
 fn idempotent_fence_and_erasure(db: pog.Connection) -> Nil {
   let provider = provider()
   let #(wire.Grant(session:, ..), _) = admitted(db, "idempotent")
-  let assert Ok(True) = server.archive_segment_next(db, accepting(provider), 0)
+  let assert Ok(Some(server.Archival(_, server.BatchesArchived))) =
+    server.archive_segment_next(db, accepting(provider), 0)
   let assert Ok(_) = server.fence(db, session.id)
   let assert Ok(_) = server.fence(db, session.id)
   opened.erase(db, unproven(provider), session.id)
@@ -340,7 +348,7 @@ fn idempotent_fence_and_erasure(db: pog.Connection) -> Nil {
     == Ok(Some(server.Erased))
   let assert Ok(Some(server.Erased)) = server.erasure_status(db, session.id)
   assert list.length(attempts(db, session.id)) == 1
-  let assert Ok(False) = server.archive_segment_next(db, accepting(provider), 0)
+  let assert Ok(None) = server.archive_segment_next(db, accepting(provider), 0)
   assert objects(provider) == []
   Nil
 }
@@ -355,7 +363,8 @@ fn rolled_back_fence(db: pog.Connection) -> Nil {
     })
   let assert Ok(None) = server.erasure_status(db, session.id)
   // The rolled-back fence left no tombstone, so archival still proceeds.
-  let assert Ok(True) = server.archive_segment_next(db, accepting(provider), 0)
+  let assert Ok(Some(server.Archival(_, server.BatchesArchived))) =
+    server.archive_segment_next(db, accepting(provider), 0)
   let assert Ok(_) = server.read(db, accepting(provider), session.id, 0)
   Nil
 }
@@ -407,7 +416,7 @@ fn paused_after_admission(db: pog.Connection) -> Nil {
   assert opened.steps(db, recipe(0), session.id, 5) == server.AwaitingWriters(1)
   // The worker resumes after the fence and sends the PUT it had admitted.
   process.send(release, Nil)
-  let assert Ok(Error(server.Storage(server.Unavailable))) =
+  let assert Ok(Error(server.StoreUnanswered(..))) =
     process.receive(finished, 3000)
   assert puts(provider) == 1
   // The two clocks differ: an hour since admission, moments since the failure.
@@ -536,7 +545,7 @@ fn fence_from_an_older_view_loses_no_object(db: pog.Connection) -> Nil {
         db,
         level,
         fn() {
-          let assert Ok(True) =
+          let assert Ok(Some(server.Archival(_, server.BatchesArchived))) =
             server.archive_segment_next(db, accepting(provider), 0)
           Nil
         },
@@ -585,9 +594,9 @@ fn accept_from_an_older_view_is_erased(db: pog.Connection) -> Nil {
 
 fn archive_everything(db: pog.Connection) -> Nil {
   case server.archive_next(db, accepting(provider())) {
-    Ok(True) -> archive_everything(db)
+    Ok(Some(_)) -> archive_everything(db)
     result -> {
-      let assert Ok(False) = result
+      let assert Ok(None) = result
       Nil
     }
   }
@@ -638,7 +647,7 @@ fn restricted_runtime_role(db: pog.Connection) -> Nil {
     "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='retrace_runtime') THEN CREATE ROLE retrace_runtime LOGIN; END IF; END $$",
   )
   exec(
-    "GRANT SELECT,INSERT,UPDATE,DELETE ON retrace_tombstones,retrace_deletion_objects,retrace_sessions,retrace_chunks,retrace_archive_objects,retrace_archive_deferrals,retrace_write_attempts TO retrace_runtime",
+    "GRANT SELECT,INSERT,UPDATE,DELETE ON retrace_tombstones,retrace_deletion_objects,retrace_sessions,retrace_chunks,retrace_archive_objects,retrace_archive_deferrals,retrace_archive_turns,retrace_write_attempts TO retrace_runtime",
   )
   let assert Ok(url) = envoy.get("DATABASE_URL")
   let assert Ok(config) =
@@ -651,12 +660,13 @@ fn restricted_runtime_role(db: pog.Connection) -> Nil {
   let provider = provider()
   let #(wire.Grant(session:, ..), _) = admitted(db, "restricted-runtime")
   // Without sequence USAGE the attempt cannot be admitted.
-  let assert Error(server.Database(_)) =
+  let assert Error(server.DatabaseFailed(_)) =
     server.archive_segment_next(runtime, accepting(provider), 0)
   exec(
     "GRANT USAGE ON SEQUENCE retrace_write_attempts_attempt_id_seq TO retrace_runtime",
   )
-  let assert Ok(True) =
+  opened.time_passes(db, 60)
+  let assert Ok(Some(server.Archival(_, server.BatchesArchived))) =
     server.archive_segment_next(runtime, accepting(provider), 0)
   let assert Ok(_) = server.fence(runtime, session.id)
   opened.erase(runtime, proven(provider), session.id)

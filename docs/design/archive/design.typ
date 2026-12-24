@@ -76,13 +76,22 @@
       #then[a replacement worker can resume the plan]
       #then[deletion after a fence covers every generation that was ever uploaded]
     ]
+    #behavior(title: "A failing session delays only itself", level: "boundary", area: "Archival")[
+      #given[a session that cannot be archived, and other sessions that are due]
+      #when[the host keeps calling an archive operation]
+      #then[the turn of the failing session names it and says what failed]
+      #then[the other sessions are archived]
+      #then[the failing session gets its next turn after a wait between a minute and an hour]
+    ]
     #points(
       [A #term("term-batch-receipt") retains its original range and digest after archival. The per-batch archive operation stores one batch per object. The session operation groups whole original batches greedily into #term("term-archive-segment")s of at most 1000 entries after host-configured inactivity, ordinarily 60 seconds.],
       [A session at or below 1000 entries has one current object when archivable. Only entry count creates another segment, and checkpoints and retry receipts are never rechunked. A late batch replaces its preceding segment when the whole batch fits.],
       [An #term("term-archive-generation") is planned and then current until a later one replaces it. Its key has a random part and is never planned again. An #term("term-archive-plan") commits its key, digest and complete payload before any remote PUT. Publication verifies a GET against the exact planned bytes before clearing database payloads and changing pointers.],
       [A decoded segment is limited to 32 MiB, and decompression stops at that limit. A larger group keeps its existing sources and receives a durable deferral until the session advances, because byte size never creates an early segment. At most one planned payload per session temporarily duplicates up to 32 MiB in the database, which hosts count in capacity policy.],
       [Preparation snapshots sources under a short session lock, reads objects without that lock, and rechecks the original source pointers and complete segment coverage before committing a plan. Per-batch reads use windows of at most sixteen one-MiB objects under a running byte budget. Admission beyond the snapshot range stays safe.],
-      [Publication admits a #term("term-write-attempt") under the session lock, commits it, then uploads and verifies outside the lock and replaces pointers only after a locked recheck of the fence and the plan. A crash or uncertain PUT leaves a durable plan for retry, and an attempt that blocks erasure completion until the host proves it quiescent. Adapters still bound their external I/O. The archive operation reports true for publication or durable deferral and false for no work or a snapshot invalidated by a competing worker.],
+      [Publication admits a #term("term-write-attempt") under the session lock, commits it, then uploads and verifies outside the lock and replaces pointers only after a locked recheck of the fence and the plan. A crash or uncertain PUT leaves a durable plan for retry, and an attempt that blocks erasure completion until the host proves it quiescent. Adapters still bound their external I/O.],
+      [Both archive operations advance in turns. A turn takes the session with work that is due longest, and is committed before it runs. A session whose turn published something, or deferred a segment that is too large, is due again at once. After any other turn it is due again after as long as its last batch is old, between a minute and an hour. Uploads do not change when a session is due, so an active recording keeps its place before new sessions. The result names the session and the outcome: published, too large, changed by a fence or another worker, refused by the store, or damaged. An error means only that the store or the database did not answer. #adr(27)],
+      [The per-batch operation and the session operation have separate times for a session, because a damaged object can stop every segment of a session while its new batches can still be archived. These times are not in the session's row, so a turn cannot make a host transaction that admits a batch fail. Two workers take different sessions, unless a turn takes longer than the wait. The overlap is then safe, because publication rechecks the plan and a batch keeps its key and bytes.],
       [The segment object is gzip-compressed newline-delimited JSON, a versioned session and range header followed by the unchanged encoded batches. The transaction that publishes a segment lists the objects it replaces for deletion, if they have an upload.],
       [Old per-batch objects stay readable and become eligible for idle compaction. A host that must avoid temporary per-batch objects does not run the per-batch archive worker. #adr(9)],
     )
@@ -160,6 +169,7 @@
         #attribute(name: "Fixed metadata", type: "Session metadata", provenance: "authored")[the identifier, user reference, build, platform and replay contract that every later batch must agree with]
         #attribute(name: "Admission cursor", type: "Sequence number", provenance: "derived")[the highest committed sequence, advanced with each admitted batch under the session lock]
         #attribute(name: "Write token digest", type: "Digest", provenance: "derived")[the digest of the write token issued when the session was opened, which every upload must match]
+        #attribute(name: "Next archive turns", type: "Two times", provenance: "derived")[when the session is due for the per-batch operation and for the session operation]
         #relates(cardinality: "1 : n")[retains many *Batch receipts*]
         #relates(cardinality: "1 : n")[is archived in many *Archive generations*]
       ]

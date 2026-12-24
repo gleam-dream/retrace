@@ -309,7 +309,8 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   handle `CorruptArchive` instead.
 - **Stop every process of an older version, then run `migrate`.** It upgrades a database from 0.1 or 0.2
   in one statement, completely or not at all, and you can run it again. An older worker that still runs
-  fails on the new tables: it cannot publish a segment or delete anything. Going back to 0.2.0 afterwards
+  fails on the new tables: it cannot publish a segment or delete anything. A session that an older
+  process opens after the upgrade is never archived. Going back to 0.2.0 afterwards
   is not possible: its `migrate` refuses the new schema.
 - **Plan time for `migrate`.** It took 11 to about 30 seconds for 1.8 million rows in `retrace_archive_objects`,
   2 million in `retrace_write_attempts` and 200,000 fences on a developer's machine. The time grows with
@@ -349,6 +350,48 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   }
   ```
 
+- **`archive_next` and `archive_segment_next` return what they did, and for which session.** Before, the
+  first session that failed was chosen again on every call, and no other session was archived. Now a
+  session that failed waits between a minute and an hour, and the next call takes another one.
+
+  ```gleam
+  // Before
+  case retrace_server.archive_segment_next(db, store, 60) {
+    Ok(True) -> work_again()
+    Ok(False) | Error(_) -> wait()
+  }
+
+  // After
+  case retrace_server.archive_segment_next(db, store, 60) {
+    Ok(Some(retrace_server.Archival(outcome: retrace_server.ArchiveRefused(_), ..) as turn))
+    | Ok(Some(retrace_server.Archival(outcome: retrace_server.ArchiveDamaged(_), ..) as turn)) -> {
+      report(turn)
+      work_again()
+    }
+    Ok(Some(_)) -> work_again()
+    Ok(None) | Error(_) -> wait()
+  }
+  ```
+
+  | Before                                        | Now                                              |
+  | --------------------------------------------- | ------------------------------------------------ |
+  | `Ok(True)`                                    | `BatchesArchived` or `SegmentTooLarge`           |
+  | `Ok(False)`, nothing to do                    | `Ok(None)`                                       |
+  | `Ok(False)`, another worker was faster        | `SessionChanged`                                 |
+  | `Error(Deleted)`, fenced during the turn      | `SessionChanged`                                 |
+  | `Error(Storage(Unavailable))`                 | `Error(StoreUnanswered(session_id, object_key))` |
+  | `Error(Storage(_))` for an upload             | `ArchiveRefused(object_key)`                     |
+  | `Error(Storage(Refused))` for a stored object | `ArchiveRefused(object_key)`                     |
+  | `Error(Storage(_))` for a stored object       | `ArchiveDamaged(object_key)`                     |
+  | `Error(CorruptArchive)`                       | `ArchiveDamaged(object_key)`                     |
+  | `Error(Database(error))`                      | `Error(DatabaseFailed(error))`                   |
+
+- **Report `ArchiveRefused` and `ArchiveDamaged`.** They are an `Ok`, so a loop that only watches for errors
+  does not notice that a session stays in PostgreSQL.
+- **`None` no longer means that everything is archived.** Sessions that failed can be waiting for their next
+  turn. The `pending` count of `sessions` still shows them.
+- **A restricted runtime role needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on `retrace_archive_turns`**, a
+  new table. Without it `open` fails, so no new recording starts.
 - **If you only used `reclaim_next`, you now need a `quiesced` function too.** `delete_next` takes an
   `Eraser(remove, quiesced)`, also for replaced objects of live recordings. It asks `quiesced` about each
   upload that failed or whose outcome is unknown. If it always answers `MayPublish`, those objects are

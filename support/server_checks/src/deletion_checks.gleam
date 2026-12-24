@@ -557,7 +557,8 @@ fn replaced_objects_of_a_live_recording(db: pog.Connection) -> Nil {
       <> "'",
   )
   let objects = opened.memory()
-  let assert Ok(True) = server.archive_segment_next(db, objects, 0)
+  let assert Ok(Some(server.Archival(_, server.BatchesArchived))) =
+    server.archive_segment_next(db, objects, 0)
   let removed = process.new_subject()
   let remove = fn(key) {
     case string.contains(key, id) {
@@ -593,7 +594,7 @@ fn refused_upload_is_over(db: pog.Connection) -> Nil {
     server.ObjectStore(fn(_, _) { Error(server.Refused) }, fn(_) {
       Error(server.Missing)
     })
-  let assert Error(server.Storage(server.Refused)) =
+  let assert Ok(Some(server.Archival(_, server.ArchiveRefused(_)))) =
     server.archive_segment_next(db, refusing, 0)
   let assert Ok(_) = server.fence(db, id)
   let _ = drain(db, removing(fn(_) { Ok(Nil) }))
@@ -722,6 +723,13 @@ fn released_database_is_upgraded() -> Nil {
   time_passes(old, 7200)
   let _ = drain(old, answering(Ok(Nil)))
   assert !list.contains(received(tried), "open/gone")
+  // The sessions of 0.2.0 get their turns of archiving too.
+  exec(
+    old,
+    "INSERT INTO retrace_chunks(session_id,start_sequence,end_sequence,payload,digest,object_key) VALUES('open',2,3,'x','d','open/2')",
+  )
+  assert server.archive_next(old, opened.memory())
+    == Ok(Some(server.Archival("open", server.BatchesArchived)))
   exec(old, "UPDATE retrace_schema SET version=version+1")
   let assert Error(server.UnsupportedSchema(_)) = server.migrate(old)
   exec(new, "DROP SCHEMA new_schema CASCADE")

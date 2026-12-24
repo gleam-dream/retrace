@@ -1,5 +1,6 @@
 //// Separate consumer: fault injection through the public object-store contract.
 
+import archive_turn_checks
 import concurrent_read_checks
 import damaged_batch_checks
 import deletion_checks
@@ -39,7 +40,7 @@ pub fn main() {
       Error(server.Unavailable)
     })
   let assert Ok(1) = server.accept(db, upload(batch))
-  let assert Error(server.Storage(server.Unavailable)) =
+  let assert Error(server.StoreUnanswered(..)) =
     server.archive_next(db, failing)
   let assert Ok([restored]) = server.read(db, failing, session.id, 0)
   assert restored == batch
@@ -47,8 +48,10 @@ pub fn main() {
   assert summary.pending == 1 && summary.archived == 0
   let store = directory.store(root)
   let assert Error(server.InvalidObject) = store.get("")
-  let assert Ok(True) = server.archive_next(db, store)
-  let assert Ok(False) = server.archive_next(db, store)
+  opened.time_passes(db, 60)
+  let assert Ok(Some(server.Archival(_, server.BatchesArchived))) =
+    server.archive_next(db, store)
+  let assert Ok(None) = server.archive_next(db, store)
   let assert Ok([restored]) = server.read(db, store, session.id, 0)
   assert restored == batch
   let assert Error(server.Storage(server.Unavailable)) =
@@ -64,7 +67,7 @@ pub fn main() {
   let assert Error(server.Deleted) = server.accept(db, upload(batch))
   let assert Error(server.Deleted) = server.read(db, store, session.id, 0)
   let assert Ok([]) = server.sessions(db, "example")
-  let assert Ok(False) = server.archive_next(db, store)
+  let assert Ok(None) = server.archive_next(db, store)
   // The first put failed without proof, so erasure waits for that attempt.
   let assert Ok(Some(server.AwaitingWriters(1))) =
     server.erasure_status(db, session.id)
@@ -109,6 +112,7 @@ pub fn main() {
   let assert Ok([]) = server.read(db, store, rolled_back.batch.session.id, 0)
   segment_checks.run(db, store, root)
   quiescence_checks.run(db)
+  archive_turn_checks.run(db)
   deletion_checks.run(db)
   identity_checks.run(db)
   damaged_batch_checks.run(db)
@@ -156,7 +160,8 @@ fn race_check(
   assert opened.steps(db, eraser, batch.session.id, 3)
     == server.AwaitingWriters(1)
   process.send(release, Nil)
-  let assert Ok(Error(server.Deleted)) = process.receive(archived, 3000)
+  let assert Ok(Ok(Some(server.Archival(_, server.SessionChanged)))) =
+    process.receive(archived, 3000)
   opened.erase(db, eraser, batch.session.id)
   let assert Error(server.Missing) = store.get(opened.key(batch.session, "0"))
   let assert Error(server.Deleted) = server.accept(db, upload)

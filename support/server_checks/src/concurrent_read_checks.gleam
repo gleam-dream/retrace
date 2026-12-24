@@ -4,6 +4,7 @@ import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
+import gleam/option.{Some}
 import opened
 import pog
 import retrace
@@ -47,7 +48,8 @@ pub fn run(db: pog.Connection, store: server.ObjectStore) -> Nil {
   let #(_, expected) = opened.append(db, grant, recorder, 513, 1, "1")
   // Keep the final batch pending: a page can combine archived and inline data.
   list.each(list.repeat(Nil, 512), fn(_) {
-    let assert Ok(True) = server.archive_next(db, store)
+    let assert Ok(Some(server.Archival(_, server.BatchesArchived))) =
+      server.archive_next(db, store)
   })
   let observed = probe()
   let measured =
@@ -123,8 +125,10 @@ fn deletion_check(db: pog.Connection, store: server.ObjectStore) -> Nil {
   let assert Ok(#(recorder, _)) = retrace.start(wire.origin(session), "0")
   let _ = opened.append(db, grant, recorder, 1, 1, "1")
   // Archive the pending tail of the first session, then this scenario's batch.
-  let assert Ok(True) = server.archive_next(db, store)
-  let assert Ok(True) = server.archive_next(db, store)
+  let assert Ok(Some(server.Archival(_, server.BatchesArchived))) =
+    server.archive_next(db, store)
+  let assert Ok(Some(server.Archival(_, server.BatchesArchived))) =
+    server.archive_next(db, store)
   let entered = process.new_subject()
   let completed = process.new_subject()
   let blocking =
