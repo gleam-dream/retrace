@@ -22,9 +22,11 @@ A host can upload a batch in its own transaction at repeatable read. That locks 
 
 A session without a time is due, so no process can create a session that is never archived. If `open` had to write the time, a process that did not do so would create one, and nobody would notice.
 
-A batch upload in a host's transaction locks the session's row until the host commits. The first turn of that session inserts a row that refers to it. PostgreSQL would let the insert wait, and every other worker that chose this session would wait too. So an upload takes the weaker lock `FOR NO KEY UPDATE`, which still excludes other changes of the row and lets such an insert through.
+The first turn of a session inserts a row that refers to the session's row. A choice therefore locks that row with `FOR KEY SHARE SKIP LOCKED` in the same statement. It skips a session that is being deleted, and a chosen session cannot be deleted before its turn is written. Without the lock the insert could fail, and the call returned an error although another session was due.
 
-When two workers choose the same session at the same time, one of them gets it. The other chooses again, so `None` always means that nothing was due. With a very large backlog, choosing takes longer than claiming, and several workers repeat each other's choice. More workers then do not make archiving faster.
+A batch upload in a host's transaction locks the session's row until the host commits. It takes the lock `FOR NO KEY UPDATE`, which excludes other changes of the row but not the lock of a choice. So a session with an open upload is not skipped, and no choice waits for it.
+
+When two workers choose the same session at the same time, one of them gets it. The other chooses again, so `None` means that nothing was due. Only a session whose row a host's own transaction locks with `FOR UPDATE` is skipped although it is due. It keeps its place, and a later call takes it after that transaction has ended. With a very large backlog, choosing takes longer than claiming, and several workers repeat each other's choice. More workers then do not make archiving faster.
 
 A session that changed during its turn can be due at once without an endless loop. Only a fence or the progress of another worker changes it.
 

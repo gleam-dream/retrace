@@ -389,7 +389,7 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
 - **Report `ArchiveRefused` and `ArchiveDamaged`.** They are an `Ok`, so a loop that only watches for errors
   does not notice that a session stays in PostgreSQL.
 - **`None` no longer means that everything is archived.** Sessions that failed can be waiting for their next
-  turn. The `pending` count of `sessions` shows only batches that are still in PostgreSQL. When
+  turn, and a session whose row your own transaction locks with `FOR UPDATE` is skipped until it ends. The `pending` count of `sessions` shows only batches that are still in PostgreSQL. When
   `archive_next` has stored all batches of a session, its segments can still fail, for example with
   `ArchiveDamaged`, and `pending` is 0. So keep the reported outcomes.
 - **A restricted runtime role needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on `retrace_archive_turns`**, a

@@ -510,8 +510,9 @@ const chunk_select =
   "SELECT c.session_id,c.start_sequence,c.payload,c.digest,c.object_key,c.end_sequence,c.archive_format,a.digest FROM retrace_chunks c LEFT JOIN retrace_archive_objects a ON a.object_key=c.object_key"
 
 /// Take one turn: archive one pending batch of the session that is due longest.
-/// Call it again while it returns `Some`. `None` means that nothing is due, and an
-/// error that you should wait.
+/// Call it again while it returns `Some`, and wait after `None` or an error. `None`
+/// means that nothing is due, or only a session whose row a transaction of yours
+/// locks with `FOR UPDATE`. That one keeps its place.
 ///
 /// After `ArchiveRefused`, `ArchiveDamaged` or an error the session waits as long as
 /// its last batch is old, at least a minute and at most an hour, so it holds back no
@@ -606,7 +607,8 @@ fn archive_turn(
 }
 
 /// `None` means that no session is due. When another worker claims the chosen
-/// session first, choose again.
+/// session first, choose again. The choice skips a session that is being deleted,
+/// and its lock keeps the chosen one until the turn that refers to it is written.
 fn claim_archive(
   db: pog.Connection,
   kind: String,
@@ -624,6 +626,7 @@ fn claim_archive(
         FROM retrace_sessions s LEFT JOIN retrace_archive_turns t ON t.session_id=s.id AND t.kind=$1
         WHERE coalesce(t.due_at,s.created_at)<=now() AND s.id IN (" <> waiting <> ") AND NOT EXISTS (SELECT 1 FROM retrace_tombstones f WHERE f.session_id=s.id)
         ORDER BY coalesce(t.due_at,s.created_at) LIMIT 1
+        FOR KEY SHARE OF s SKIP LOCKED
       ), claimed AS (
         INSERT INTO retrace_archive_turns AS t(session_id,kind,due_at) SELECT id,$1,next FROM chosen
         ON CONFLICT(session_id,kind) DO UPDATE SET due_at=EXCLUDED.due_at WHERE t.due_at<=now()
