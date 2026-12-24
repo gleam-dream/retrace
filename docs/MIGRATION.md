@@ -392,6 +392,8 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   turn. The `pending` count of `sessions` still shows them.
 - **A restricted runtime role needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on `retrace_archive_turns`**, a
   new table. Without them nothing is archived: both operations return `Error(DatabaseFailed(_))`.
+- **Recreate a database that an unreleased version from the main branch migrated.** It can lack
+  `retrace_archive_turns` although `migrate` answers `Ok(Nil)`, and then both archive operations fail.
 - **If you only used `reclaim_next`, you now need a `quiesced` function too.** `delete_next` takes an
   `Eraser(remove, quiesced)`, also for replaced objects of live recordings. It asks `quiesced` about each
   upload that failed or whose outcome is unknown. If it always answers `MayPublish`, those objects are

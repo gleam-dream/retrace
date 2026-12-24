@@ -71,6 +71,9 @@ minute and at most an hour. After any other outcome it is due again at once. Whi
 session, and it adds at most one upload attempt per turn. The two operations wait separately, so a segment that cannot
 be built does not keep new batches from `archive_next`.
 
+`retrace_server/s3` reads every "not found" answer to a download as a missing object. So a wrong bucket name also gives
+`ArchiveDamaged`. Check the name before you look for a lost object.
+
 Two workers take different sessions. Keep a turn faster than a minute, for example with timeouts in your store. A slower
 one can overlap with the next turn of its session, which is safe but uploads twice.
 

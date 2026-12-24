@@ -166,6 +166,8 @@ pub type ArchiveOutcome {
   ArchiveRefused(object_key: String)
   /// The batch or object with this key is missing or is not what was recorded. The
   /// session gets another turn, and its batches stay where they are. Report it.
+  /// `retrace_server/s3` also calls an object missing when the bucket does not
+  /// exist, so check the bucket name first.
   ArchiveDamaged(object_key: String)
 }
 
