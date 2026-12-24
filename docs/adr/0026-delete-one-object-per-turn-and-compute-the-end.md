@@ -48,4 +48,4 @@ The upgrade locks the tables until it ends. It took 11 to about 30 seconds for 1
 
 An older worker fails on the new tables: its transaction that publishes a segment and its deletion queries end in an error. So all of them stop before `migrate`.
 
-A 404 to a delete counts as deleted only with the S3 code `NoSuchKey`. A missing bucket is a 404 too, and a wrong bucket name must not end an erasure.
+A 404 to a delete counts as deleted only with the S3 code `NoSuchKey`. A missing bucket is a 404 too, and a wrong bucket name must not end an erasure. 0.2 accepted every 404. So the upgrade keeps what 0.2 recorded as deleted, and each of these deletes is repeated once.

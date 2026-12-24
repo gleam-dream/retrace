@@ -69,13 +69,13 @@ BEGIN
     DELETE FROM retrace_deletion_objects d WHERE d.deleted_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM retrace_write_attempts a WHERE a.session_id=d.session_id AND a.object_key=d.object_key);
     -- Replaced objects, and every uploaded key of a session fenced already. An
-    -- object that was deleted after all its uploads were over needs no new turn.
-    INSERT INTO retrace_deletion_objects(session_id,object_key,deleted_at,due_at)
-      SELECT session_id,object_key,deleted,CASE WHEN deleted IS NULL THEN now() ELSE 'infinity' END FROM (
-        SELECT a.session_id,a.object_key,CASE WHEN bool_and(coalesce(a.resolved_at<o.last_deleted_at,false)) THEN max(o.last_deleted_at) END AS deleted
-        FROM retrace_write_attempts a LEFT JOIN retrace_archive_objects o ON o.object_key=a.object_key AND o.state='retired'
-        WHERE o.object_key IS NOT NULL OR EXISTS (SELECT 1 FROM retrace_tombstones t WHERE t.session_id=a.session_id)
-        GROUP BY a.session_id,a.object_key) uploaded
+    -- object that was deleted after all its uploads were over counts as deleted. All
+    -- are due: 0.2 also took a missing bucket for a deleted object.
+    INSERT INTO retrace_deletion_objects(session_id,object_key,deleted_at)
+      SELECT a.session_id,a.object_key,CASE WHEN bool_and(coalesce(a.resolved_at<o.last_deleted_at,false)) THEN max(o.last_deleted_at) END
+      FROM retrace_write_attempts a LEFT JOIN retrace_archive_objects o ON o.object_key=a.object_key AND o.state='retired'
+      WHERE o.object_key IS NOT NULL OR EXISTS (SELECT 1 FROM retrace_tombstones t WHERE t.session_id=a.session_id)
+      GROUP BY a.session_id,a.object_key
       ON CONFLICT DO NOTHING;
     DELETE FROM retrace_archive_objects WHERE state='retired';
     ALTER TABLE retrace_archive_objects DROP COLUMN last_deleted_at,

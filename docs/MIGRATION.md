@@ -311,6 +311,10 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   WHERE state='active' AND query LIKE 'DO $retrace$%';
   ```
 
+- **What 0.2 deleted is deleted once more.** 0.2 took every 404 for a deleted object, also the one for a
+  missing bucket. After the upgrade, `delete_next` repeats these deletes when no new work is due, also for
+  live recordings. If 0.2 ever ran with a wrong bucket name, `Erased` for those recordings is certain only
+  after that repeat.
 - **`delete_next` replaces `erase_next` and `reclaim_next`.** Call it again while it returns work. Each
   call now handles one object, not up to eight, so a loop that calls it once a second can fall behind.
 

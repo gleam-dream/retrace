@@ -691,19 +691,37 @@ fn released_database_is_upgraded() -> Nil {
       "fenced/uploaded", "missed-a-key/1", "open/late-upload",
       "open/open-upload", "open/replaced",
     ]
-  // The object that 0.2.0 deleted after its upload ended waits for a fence, and
-  // an erasure without rows for nothing.
+  // An erasure without rows waits for nothing.
   assert texts(
       old,
-      "SELECT object_key FROM retrace_deletion_objects WHERE due_at='infinity' UNION ALL SELECT session_id FROM retrace_tombstones WHERE due_at='infinity' ORDER BY 1",
+      "SELECT session_id FROM retrace_tombstones WHERE due_at='infinity' ORDER BY 1",
     )
-    == ["finished", "missed-a-key", "open/gone"]
+    == ["finished", "missed-a-key"]
   assert texts(old, "SELECT id||user_ref FROM retrace_sessions ORDER BY id")
     == ["fenced", "openperson"]
   assert is_erased(old, "finished")
   assert !is_erased(old, "missed-a-key") && !is_erased(old, "fenced")
-  let _ = drain(old, removing(fn(_) { Ok(Nil) }))
+  // 0.2.0 also took a missing bucket for a deleted object. So what it recorded as
+  // deleted is deleted once more, after the first deletes and until the store agrees.
+  let tried = process.new_subject()
+  let answering = fn(answer) {
+    removing(fn(key) {
+      process.send(tried, key)
+      answer
+    })
+  }
+  let _ = drain(old, answering(Error(server.Refused)))
+  let #(first, repeated) = list.split(received(tried), 4)
+  assert !list.contains(first, "open/gone")
+  assert list.sort(repeated, string.compare)
+    == ["finished/0", "missed-a-key/0", "open/gone"]
+  time_passes(old, 7200)
+  let _ = drain(old, answering(Ok(Nil)))
+  assert list.contains(received(tried), "open/gone")
   assert is_erased(old, "missed-a-key") && is_erased(old, "fenced")
+  time_passes(old, 7200)
+  let _ = drain(old, answering(Ok(Nil)))
+  assert !list.contains(received(tried), "open/gone")
   exec(old, "UPDATE retrace_schema SET version=version+1")
   let assert Error(server.UnsupportedSchema(_)) = server.migrate(old)
   exec(new, "DROP SCHEMA new_schema CASCADE")
