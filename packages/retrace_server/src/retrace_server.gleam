@@ -185,7 +185,8 @@ type Chunk {
 /// Create the schema, or upgrade one from 0.1 or 0.2. A database from before
 /// 0.1.0, or from a later version than this one, is refused with
 /// `UnsupportedSchema` and stays unchanged. Stop every process that runs an older
-/// version first.
+/// version first: an upgrade locks every table until it ends. Call it on the pool,
+/// not in a transaction, which the pool ends after 5 seconds.
 pub fn migrate(db: pog.Connection) -> Result(Nil, Error) {
   use found <- result.try(
     pog.query(schema.found)
@@ -209,7 +210,9 @@ pub fn migrate(db: pog.Connection) -> Result(Nil, Error) {
       Error(UnsupportedSchema(
         "retrace_tombstones predates write attempts and has no upgrade path; migrate an empty database",
       ))
-    _ -> pog.query(schema.upgrade) |> run(db)
+    // One day, in milliseconds. A large database needs minutes, and Pog's own
+    // limit of 5 seconds would end every try.
+    _ -> pog.query(schema.upgrade) |> pog.timeout(86_400_000) |> run(db)
   }
 }
 

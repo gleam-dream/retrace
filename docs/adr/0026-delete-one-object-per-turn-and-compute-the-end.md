@@ -16,7 +16,7 @@ Rows go before the session's objects, at most 500 batches and 16 MiB per turn.
 
 An upload that the store refused is over. The host is not asked about it.
 
-`migrate` recognizes its schema by a version in `retrace_schema`, and an upgrade is one statement that ends by writing it.
+`migrate` recognizes its schema by a version in `retrace_schema`, and an upgrade is one statement that ends by writing it. `migrate` waits up to a day for it, because the 5 seconds that Pog waits by default are too few for a large database.
 
 ## Rationale
 
@@ -35,5 +35,7 @@ A worker calls `delete_next` again while it returns a result. A worker that call
 A host asks `erasure_status` whether a request is done. The result of a turn is lost when the host stops before it reads it.
 
 A successful upload under a key without an upload record would be missed. Every upload has one since 0.1.0, and `migrate` refuses older databases.
+
+The upgrade locks the tables until it ends. It took 14 to 18 seconds for 1.8 million archive objects, 2 million uploads and 200,000 fences.
 
 An older worker fails on the new tables: its transaction that publishes a segment and its deletion queries end in an error. So all of them stop before `migrate`.

@@ -477,8 +477,24 @@ fn separate(name: String) -> pog.Connection {
   started.data
 }
 
-// A 0.2.0 database gets the same schema as a new one. Finished erasures stay
-// finished, unless an uploaded key was never listed.
+/// Keep `migrate` waiting for longer than the 5 seconds that Pog gives a query.
+fn hold_upgrade(db: pog.Connection) -> Nil {
+  let entered = process.new_subject()
+  process.spawn(fn() {
+    process.send(entered, Nil)
+    let assert Ok(_) =
+      pog.query(
+        "SELECT pg_sleep(5.3)::text FROM pg_advisory_xact_lock(hashtextextended('retrace:migrate',0))",
+      )
+      |> pog.timeout(10_000)
+      |> pog.execute(db)
+  })
+  let assert Ok(Nil) = process.receive(entered, 1000)
+  process.sleep(100)
+}
+
+// A 0.2.0 database gets the same schema as a new one, however long that takes.
+// Finished erasures stay finished, unless an uploaded key was never listed.
 fn released_database_is_upgraded() -> Nil {
   let new = separate("new_schema")
   let assert Ok(_) = server.migrate(new)
@@ -495,6 +511,7 @@ fn released_database_is_upgraded() -> Nil {
     ],
     exec(old, _),
   )
+  hold_upgrade(old)
   let assert Ok(_) = server.migrate(old)
   let assert Ok(_) = server.migrate(old)
   assert shape(old) == shape(new)
