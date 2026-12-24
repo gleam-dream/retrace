@@ -37,3 +37,5 @@ Two workers take different sessions, as long as a turn is faster than the wait. 
 A turn for batches and one for segments can work on the same session at the same time, as before.
 
 While the store is down, each session that has a segment to upload gets a plan, and a plan holds a copy of that segment in PostgreSQL, at most 32 MiB for each session. Before, only the first session got that far.
+
+A choice looks at every session with work, to find the one that is due longest. Before, `archive_next` stopped at the first pending batch. The partial index `retrace_chunks_unsegmented` holds only the batches that are in no segment yet. With 10,000 sessions and a million batches, of which 20 were pending, both choices took about 3 ms, and 18 to 76 ms before this decision. With all of them pending, `archive_next` takes about 26 ms instead of 1 ms, and `archive_segment_next` about 650 ms, as before. A host that never calls `archive_segment_next` keeps every batch in the index. There the choice of `archive_next` takes about 62 ms instead of about 30 ms.

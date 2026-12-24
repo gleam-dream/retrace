@@ -102,6 +102,8 @@ BEGIN
   CREATE INDEX IF NOT EXISTS retrace_deletion_repeats ON retrace_deletion_objects(due_at) WHERE deleted_at IS NOT NULL;
   CREATE INDEX IF NOT EXISTS retrace_write_attempts_session ON retrace_write_attempts(session_id, state);
   CREATE INDEX IF NOT EXISTS retrace_user_sessions ON retrace_sessions(user_ref, updated_at DESC);
+  -- The batches that still have work for `archive_next` or `archive_segment_next`.
+  CREATE INDEX IF NOT EXISTS retrace_chunks_unsegmented ON retrace_chunks(session_id) WHERE payload IS NOT NULL OR archive_format=1;
   CREATE INDEX IF NOT EXISTS retrace_archive_session ON retrace_archive_objects(session_id);
   CREATE UNIQUE INDEX IF NOT EXISTS retrace_archive_one_plan ON retrace_archive_objects(session_id) WHERE state='planned';
   CREATE UNIQUE INDEX IF NOT EXISTS retrace_archive_current_segment ON retrace_archive_objects(session_id,start_sequence) WHERE state='current';

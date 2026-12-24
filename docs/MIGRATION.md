@@ -313,7 +313,8 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   is not possible: its `migrate` refuses the new schema.
 - **Plan time for `migrate`.** It took 11 to about 30 seconds for 1.8 million rows in `retrace_archive_objects`,
   2 million in `retrace_write_attempts` and 200,000 fences on a developer's machine. The time grows with
-  these rows. Until it ends, nobody can read or write `retrace_sessions`, `retrace_chunks`,
+  these rows. It also builds an index over `retrace_chunks`, which took half a second for a million small
+  batches. Until it ends, nobody can read or write `retrace_sessions`, `retrace_chunks`,
   `retrace_archive_objects`, `retrace_deletion_objects` and `retrace_tombstones`, and nobody can write
   `retrace_write_attempts`. It first waits for every open transaction that uses these tables. Call it on the
   pool, not inside `pog.transaction`, which ends after 5 seconds.
