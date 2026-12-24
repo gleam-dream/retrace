@@ -9,7 +9,6 @@ import gleam/erlang/process
 import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
-import gleam/result
 import gleam/string
 import opened
 import pog

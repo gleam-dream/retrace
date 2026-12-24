@@ -195,8 +195,8 @@ pub fn migrate(db: pog.Connection) -> Result(Nil, Error) {
   case found {
     ["marked"] -> {
       use versions <- result.try(
-        pog.query("SELECT version FROM retrace_schema")
-        |> select(decode.field(0, decode.int, decode.success), db),
+        pog.query("SELECT version::text FROM retrace_schema")
+        |> select(decode.field(0, decode.string, decode.success), db),
       )
       case versions == [schema.version] {
         True -> Ok(Nil)

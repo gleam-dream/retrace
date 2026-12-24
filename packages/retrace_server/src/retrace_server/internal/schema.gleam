@@ -1,7 +1,7 @@
 //// The stored schema and the one statement that brings a database to it.
 
 /// The version that `upgrade` writes to `retrace_schema`.
-pub const version = 1
+pub const version = "1"
 
 /// What a database holds: `marked` once `upgrade` has run, `old` from before
 /// 0.1.0, and `open` when `upgrade` can run, so empty or from 0.1 or 0.2.
@@ -14,8 +14,7 @@ pub const found =
 /// Create the schema, or upgrade one from 0.1 or 0.2, and write the marker. It is
 /// one statement, so it happens completely or not at all, also when the client
 /// stops waiting for it.
-pub const upgrade =
-  "DO $retrace$
+pub const upgrade = "DO $retrace$
 DECLARE released boolean;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('retrace:migrate',0));
@@ -93,5 +92,5 @@ BEGIN
   CREATE UNIQUE INDEX IF NOT EXISTS retrace_archive_one_plan ON retrace_archive_objects(session_id) WHERE state='planned';
   CREATE UNIQUE INDEX IF NOT EXISTS retrace_archive_current_segment ON retrace_archive_objects(session_id,start_sequence) WHERE state='current';
   CREATE TABLE retrace_schema (version int NOT NULL);
-  INSERT INTO retrace_schema VALUES (1);
+  INSERT INTO retrace_schema VALUES (" <> version <> ");
 END $retrace$"
