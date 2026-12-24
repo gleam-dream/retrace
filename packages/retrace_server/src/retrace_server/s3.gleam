@@ -48,6 +48,8 @@ fn failure(status: Int, error: bucket.BucketError) -> StorageError {
     _, bucket.S3Error(error: bucket.ErrorObject(code: "RequestTimeout", ..), ..)
     -> Unavailable
     400, bucket.UnexpectedResponseError(_) -> Unavailable
+    400, bucket.S3Error(error: bucket.ErrorObject(code: "", ..), ..) ->
+      Unavailable
     404, _ -> Missing
     408, _ | 429, _ -> Unavailable
     _, _ if status >= 400 && status < 500 -> Refused

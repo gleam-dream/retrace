@@ -43,6 +43,10 @@ pub fn run() -> Nil {
   let invalid = "400.InvalidRequest"
   assert store.put(invalid, <<1>>) == Error(Refused)
   assert s3.remove(credentials, "checks", invalid) == Error(Refused)
+  // An S3 error whose code is empty.
+  let unnamed = "400."
+  assert store.put(unnamed, <<1>>) == Error(Unavailable)
+  assert s3.remove(credentials, "checks", unnamed) == Error(Unavailable)
   let timeout = "400.RequestTimeout"
   assert store.put(timeout, <<1>>) == Error(Unavailable)
   assert store.get(timeout) == Error(Unavailable)
