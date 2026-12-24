@@ -91,6 +91,9 @@ pub fn main() {
   let assert Error(server.Missing) = store.get(opened.key(session, "0"))
   let assert Ok(_) = server.fence(db, "never-admitted")
   assert server.erasure_status(db, "never-admitted") == Ok(Some(server.Erased))
+  // A session that was never admitted gets one turn, and then nothing is due.
+  assert server.delete_next(db, eraser, 3600)
+    == Ok(Some(server.RowsCleared("never-admitted", server.Erased)))
   assert server.delete_next(db, eraser, 3600) == Ok(None)
   concurrent_read_checks.run(db, store)
   race_check(db, store, remove)

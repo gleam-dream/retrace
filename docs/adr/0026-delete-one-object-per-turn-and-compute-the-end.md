@@ -10,11 +10,13 @@ One turn of `delete_next` does one bounded thing: it removes some recording rows
 
 Replaced objects of live recordings and objects of fenced sessions are in one list, with one time each at which the object is due.
 
-Whether a session is erased is not stored. It is erased when it is fenced, its session row is gone and every listed object has been deleted once. The step that removes the session row also lists every key that has an upload, in the same transaction.
+Whether a session is erased is not stored. It is erased when it is fenced, its session row is gone and every listed object has been deleted once. The session row goes last, when every key that has an upload is listed.
 
-Rows go before the session's objects, at most 500 batches and 16 MiB per turn.
+Rows go before the session's objects, at most 500 batches and 16 MiB per turn. When no batch is left, a turn lists at most 5000 keys and removes at most 5000 rows of each other kind.
 
 When rows and first deletes are both due, each is equally likely to be next. Within a kind, the one due longest goes first. Repeats come when neither is due.
+
+Every fence gives the session a turn for its rows, also a second fence and one for an unknown session. That turn makes the objects that were deleted before due for a repeat.
 
 An upload that the store refused is over. The host is not asked about it.
 

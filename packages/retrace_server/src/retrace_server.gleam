@@ -123,7 +123,8 @@ pub type Erasure {
 
 /// What one turn of `delete_next` did.
 pub type Deletion {
-  /// Some recording rows of a fenced session went, perhaps the last ones.
+  /// The recording rows of a fenced session had a turn: some of them went,
+  /// perhaps the last ones, or none was left.
   RowsCleared(session_id: String, erasure: Erasure)
   /// One object had its turn. `erasure` is `None` for a replaced object of a
   /// recording that is not fenced.
@@ -684,15 +685,8 @@ pub fn fence_in_transaction(
   id: String,
 ) -> Result(Nil, Error) {
   use _ <- result.try(lock_session(tx, id))
-  use _ <- result.try(
-    pog.query(
-      "INSERT INTO retrace_tombstones(session_id) VALUES($1) ON CONFLICT DO NOTHING",
-    )
-    |> pog.parameter(pog.text(id))
-    |> run(tx),
-  )
   pog.query(
-    "UPDATE retrace_deletion_objects SET due_at=now() WHERE session_id=$1 AND deleted_at IS NOT NULL",
+    "INSERT INTO retrace_tombstones(session_id) VALUES($1) ON CONFLICT(session_id) DO UPDATE SET due_at=now()",
   )
   |> pog.parameter(pog.text(id))
   |> run(tx)
@@ -751,7 +745,7 @@ pub fn delete_next(
   // A turn that is lost comes again after a minute.
   let rows = fn() {
     pog.query(
-      "UPDATE retrace_tombstones SET due_at=now()+interval '1 minute' WHERE session_id=(SELECT t.session_id FROM retrace_tombstones t JOIN retrace_sessions s ON s.id=t.session_id WHERE t.due_at<=now() ORDER BY t.due_at LIMIT 1 FOR UPDATE OF t SKIP LOCKED) RETURNING session_id",
+      "UPDATE retrace_tombstones SET due_at=now()+interval '1 minute' WHERE session_id=(SELECT session_id FROM retrace_tombstones WHERE due_at<=now() ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING session_id",
     )
     |> first(
       decode.field(0, decode.string, fn(id) { decode.success(Rows(id)) }),
@@ -839,66 +833,71 @@ fn database(
   result |> result.map_error(DatabaseFailed) |> result.try(next)
 }
 
-/// Remove at most 500 batches and 16 MiB of a fenced session's rows, so that a
-/// step stays far below the 5 seconds a pooled connection is held. `False` means
-/// that no row was left.
+/// Remove at most 500 batches and 16 MiB of a fenced session's rows. Once no batch
+/// is left, handle at most 5000 rows of each other kind. So a step stays far below
+/// the 5 seconds a pooled connection is held. `False` means that no turn was open.
 ///
-/// The last step lists every object key that has an upload, and removes the
-/// session row with it. So a fenced session without that row has no other rows,
-/// and all its keys are listed. The fence itself cannot list them: its
-/// transaction may belong to the host and may not see every upload.
+/// The session row goes last, when every object key that has an upload is listed.
+/// So a fenced session without that row has no other rows, and all its keys are
+/// listed. The fence itself cannot list them: its transaction may belong to the
+/// host and may not see every upload. For the same reason the objects deleted
+/// before the fence become due for their repeats here.
 fn clear_rows(db: pog.Connection, id: String) -> Result(Bool, pog.QueryError) {
-  let step = fn(tx, sql) {
-    pog.query(sql) |> pog.parameter(pog.text(id)) |> execute(tx)
-  }
   use tx <- read_committed(db, fn(error) { error })
-  use _ <- result.try(lock_query(id) |> execute(tx))
-  use session <- result.try(
-    pog.query("SELECT 1 FROM retrace_sessions WHERE id=$1")
+  // Run one statement and return how many rows it handled. PostgreSQL's statistics
+  // may be older than a large session. So a limited list is an array, and new keys
+  // come from EXCEPT: both read their rows once, not again for every other row.
+  let step = fn(sql) {
+    pog.query(sql)
     |> pog.parameter(pog.text(id))
-    |> first(decode.field(0, decode.int, decode.success), tx),
-  )
-  case session {
-    None -> Ok(False)
-    Some(_) -> {
-      use _ <- result.try(step(
-        tx,
-        "UPDATE retrace_sessions SET user_ref='',metadata='',write_digest=NULL WHERE id=$1 AND metadata<>''",
-      ))
-      use _ <- result.try(step(
-        tx,
-        "DELETE FROM retrace_chunks WHERE session_id=$1 AND start_sequence IN (
-          SELECT start_sequence FROM (
-            SELECT start_sequence,row_number() OVER (ORDER BY start_sequence) AS n,
-              sum(coalesce(octet_length(payload),0)) OVER (ORDER BY start_sequence) AS bytes
-            FROM (SELECT start_sequence,payload FROM retrace_chunks WHERE session_id=$1 ORDER BY start_sequence LIMIT 500) few
-          ) sized WHERE n=1 OR bytes<=16777216)",
-      ))
-      use left <- result.try(
-        pog.query("SELECT 1 FROM retrace_chunks WHERE session_id=$1 LIMIT 1")
-        |> pog.parameter(pog.text(id))
-        |> first(decode.field(0, decode.int, decode.success), tx),
-      )
-      use _ <- result.try(
-        list.try_each(
-          case left {
-            Some(_) -> [
-              "UPDATE retrace_tombstones SET due_at=now() WHERE session_id=$1",
-            ]
-            None -> [
-              "INSERT INTO retrace_deletion_objects(session_id,object_key) SELECT DISTINCT session_id,object_key FROM retrace_write_attempts WHERE session_id=$1 ON CONFLICT DO NOTHING",
-              "DELETE FROM retrace_archive_objects WHERE session_id=$1",
-              "DELETE FROM retrace_archive_deferrals WHERE session_id=$1",
-              "DELETE FROM retrace_sessions WHERE id=$1",
-              "UPDATE retrace_tombstones SET due_at='infinity' WHERE session_id=$1",
-            ]
-          },
-          step(tx, _),
-        ),
-      )
-      Ok(True)
-    }
+    |> pog.execute(tx)
+    |> result.map(fn(returned) { returned.count })
   }
+  use _ <- result.try(lock_query(id) |> execute(tx))
+  use open <- result.try(step(
+    "SELECT 1 FROM retrace_tombstones WHERE session_id=$1 AND due_at<'infinity'",
+  ))
+  use <- bool.guard(open == 0, Ok(False))
+  use _ <- result.try(step(
+    "UPDATE retrace_sessions SET user_ref='',metadata='',write_digest=NULL WHERE id=$1 AND metadata<>''",
+  ))
+  use _ <- result.try(step(
+    "DELETE FROM retrace_chunks WHERE session_id=$1 AND start_sequence=ANY(ARRAY(
+      SELECT start_sequence FROM (
+        SELECT start_sequence,row_number() OVER (ORDER BY start_sequence) AS n,
+          sum(coalesce(octet_length(payload),0)) OVER (ORDER BY start_sequence) AS bytes
+        FROM (SELECT start_sequence,payload FROM retrace_chunks WHERE session_id=$1 ORDER BY start_sequence LIMIT 500) few
+      ) sized WHERE n=1 OR bytes<=16777216))",
+  ))
+  use batches <- result.try(step(
+    "SELECT 1 FROM retrace_chunks WHERE session_id=$1 LIMIT 1",
+  ))
+  // A statement that reaches its limit may leave some.
+  use more <- result.try(case batches {
+    0 ->
+      list.try_map(
+        [
+          "INSERT INTO retrace_deletion_objects(session_id,object_key) SELECT session_id,object_key FROM retrace_write_attempts WHERE session_id=$1 EXCEPT SELECT session_id,object_key FROM retrace_deletion_objects WHERE session_id=$1 LIMIT 5000",
+          "UPDATE retrace_deletion_objects SET due_at=now() WHERE session_id=$1 AND object_key=ANY(ARRAY(SELECT object_key FROM retrace_deletion_objects WHERE session_id=$1 AND deleted_at IS NOT NULL AND due_at>now() LIMIT 5000))",
+          "DELETE FROM retrace_archive_objects WHERE object_key=ANY(ARRAY(SELECT object_key FROM retrace_archive_objects WHERE session_id=$1 LIMIT 5000))",
+          "DELETE FROM retrace_archive_deferrals WHERE session_id=$1 AND start_sequence=ANY(ARRAY(SELECT start_sequence FROM retrace_archive_deferrals WHERE session_id=$1 LIMIT 5000))",
+        ],
+        step,
+      )
+      |> result.map(list.contains(_, 5000))
+    _ -> Ok(True)
+  })
+  use _ <- result.try(list.try_each(
+    case more {
+      True -> ["UPDATE retrace_tombstones SET due_at=now() WHERE session_id=$1"]
+      False -> [
+        "DELETE FROM retrace_sessions WHERE id=$1",
+        "UPDATE retrace_tombstones SET due_at='infinity' WHERE session_id=$1",
+      ]
+    },
+    step,
+  ))
+  Ok(True)
 }
 
 /// What one call takes a turn for.

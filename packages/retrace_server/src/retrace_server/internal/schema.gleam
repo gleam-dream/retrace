@@ -21,7 +21,7 @@ BEGIN
   IF to_regclass('retrace_schema') IS NOT NULL THEN RETURN; END IF;
   released := to_regclass('retrace_tombstones') IS NOT NULL;
 
-  -- due_at: when the recording rows get their next turn.
+  -- due_at: when the recording rows get their next turn, or infinity after the last.
   CREATE TABLE IF NOT EXISTS retrace_tombstones (
     session_id text PRIMARY KEY, fenced_at timestamptz NOT NULL DEFAULT now(),
     due_at timestamptz NOT NULL DEFAULT now());
@@ -85,6 +85,8 @@ BEGIN
       WHERE id IN (SELECT session_id FROM retrace_tombstones);
     ALTER TABLE retrace_tombstones DROP COLUMN reconciled_at, DROP COLUMN checked_at,
       ADD COLUMN due_at timestamptz NOT NULL DEFAULT now();
+    UPDATE retrace_tombstones t SET due_at='infinity'
+      WHERE NOT EXISTS (SELECT 1 FROM retrace_sessions s WHERE s.id=t.session_id);
   END IF;
 
   CREATE INDEX IF NOT EXISTS retrace_tombstones_due ON retrace_tombstones(due_at);

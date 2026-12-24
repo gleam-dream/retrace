@@ -4,6 +4,7 @@
 import envoy
 import gleam/dynamic/decode
 import gleam/erlang/process
+import gleam/int
 import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
@@ -26,7 +27,10 @@ pub fn run(db: pog.Connection) -> Nil {
     }),
   )
   rows_go_in_bounded_steps(db)
+  keys_are_listed_in_bounded_steps(db)
   rows_do_not_wait_for_due_objects(db)
+  fences_without_a_session_leave_the_queue(db)
+  object_deleted_before_the_fence_is_repeated(db)
   one_session_is_found_by_an_index(db)
   failed_objects_delay_only_themselves(db)
   slow_answers_lose_nothing(db)
@@ -39,7 +43,7 @@ pub fn run(db: pog.Connection) -> Nil {
   fenced_again_repeats(db)
   released_database_is_upgraded()
   io.println(
-    "PASS deletion turns: bounded row steps, one object per call, failed and slow objects that delay only themselves, two workers, fair turns, an erasure that stays finished through an outage and a second migrate, replaced objects, a refused upload, a repeat on demand and the upgrade from 0.2.0",
+    "PASS deletion turns: bounded row steps, rows that go while many objects fail, fences without a session, one object per call, failed and slow objects that delay only themselves, two workers, fair turns, an erasure that stays finished through an outage and a second migrate, replaced objects, a refused upload, a repeat on demand and the upgrade from 0.2.0",
   )
 }
 
@@ -162,6 +166,57 @@ fn rows_turns(db: pog.Connection, eraser: server.Eraser) -> List(String) {
   }
 }
 
+// A session with 12000 uploaded keys, and with 11999 rows of each other kind,
+// takes three steps. Its row goes with the last, so the erasure cannot end before
+// all keys are listed. A second fence makes the objects due again in such steps.
+fn keys_are_listed_in_bounded_steps(db: pog.Connection) -> Nil {
+  let id = uploaded(db, 1, "1")
+  let own = " WHERE session_id='" <> id <> "'"
+  list.each(
+    [
+      // The planner now expects one object in each session.
+      "INSERT INTO retrace_deletion_objects SELECT 'small-'||n,'k',now(),now(),'infinity' FROM generate_series(1,2000) n",
+      "ANALYZE retrace_deletion_objects",
+      "INSERT INTO retrace_archive_objects(object_key,session_id,start_sequence,end_sequence,digest,state) SELECT id||'/'||n,id,n,n+1,'d','current' FROM retrace_sessions,generate_series(1,11999) n WHERE id='"
+        <> id
+        <> "'",
+      "INSERT INTO retrace_archive_deferrals SELECT session_id,start_sequence,end_sequence,0 FROM retrace_archive_objects"
+        <> own,
+      "INSERT INTO retrace_write_attempts(session_id,object_key,state,resolved_at) SELECT session_id,object_key,'completed',now() FROM retrace_archive_objects"
+        <> own,
+    ],
+    exec(db, _),
+  )
+  let idle = removing(fn(_) { panic as "no object has its turn here" })
+  let assert Ok(_) = server.fence(db, id)
+  list.each([5000, 10_000, 12_000], fn(done) {
+    assert server.erase(db, idle, id) == Ok(Some(server.Erasing))
+    assert count(db, "retrace_deletion_objects" <> own) == done
+    let left = int.max(11_999 - done, 0)
+    assert count(db, "retrace_archive_objects" <> own) == left
+    assert count(db, "retrace_archive_deferrals" <> own) == left
+  })
+  assert count(db, "retrace_sessions WHERE id='" <> id <> "'") == 0
+  let finish =
+    "UPDATE retrace_deletion_objects SET deleted_at=now(),due_at='infinity'"
+    <> own
+  exec(db, finish)
+  let assert Ok(_) = server.fence(db, id)
+  list.each([5000, 10_000, 12_000], fn(done) {
+    assert server.erase(db, idle, id) == Ok(Some(server.Erased))
+    assert count(
+        db,
+        "retrace_deletion_objects" <> own <> " AND due_at<'infinity'",
+      )
+      == done
+  })
+  exec(db, finish)
+}
+
+fn count(db: pog.Connection, from: String) -> Int {
+  list.length(texts(db, "SELECT '' FROM " <> from))
+}
+
 // Many replaced objects were due before the request came, and the store is down.
 fn rows_do_not_wait_for_due_objects(db: pog.Connection) -> Nil {
   exec(
@@ -179,6 +234,51 @@ fn rows_do_not_wait_for_due_objects(db: pog.Connection) -> Nil {
   time_passes(db, 3600)
   let _ = drain(db, removing(fn(_) { Ok(Nil) }))
   assert is_erased(db, id)
+}
+
+fn fences_without_a_session_leave_the_queue(db: pog.Connection) -> Nil {
+  let working = removing(fn(_) { Ok(Nil) })
+  list.each(["absent-1", "absent-2", "absent-3"], fn(id) {
+    let assert Ok(_) = server.fence(db, id)
+  })
+  assert list.length(drain(db, working)) == 3
+  assert count(db, "retrace_tombstones WHERE due_at<'infinity'") == 0
+}
+
+// The host's transaction does not see that an object was deleted after its first
+// statement. The object must still get the repeats of a fenced session.
+fn object_deleted_before_the_fence_is_repeated(db: pog.Connection) -> Nil {
+  let id = uploaded(db, 1, "1")
+  exec(
+    db,
+    "INSERT INTO retrace_deletion_objects(session_id,object_key) SELECT session_id,object_key FROM retrace_write_attempts WHERE session_id='"
+      <> id
+      <> "'",
+  )
+  let working = removing(fn(_) { Ok(Nil) })
+  let assert Ok(_) =
+    pog.transaction(db, fn(tx) {
+      exec(tx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+      assert count(tx, "retrace_deletion_objects WHERE deleted_at IS NULL") == 1
+      let assert [server.ObjectTried(erasure: None, ..)] =
+        own(drain(db, working), id)
+      server.fence_in_transaction(tx, id)
+    })
+  let _ = drain(db, working)
+  time_passes(db, 3600)
+  let assert [server.ObjectTried(erasure: Some(server.Erased), ..)] =
+    own(drain(db, working), id)
+  Nil
+}
+
+/// The object turns of this session.
+fn own(turns: List(server.Deletion), id: String) -> List(server.Deletion) {
+  list.filter(turns, fn(turn) {
+    case turn {
+      server.ObjectTried(session_id:, ..) -> session_id == id
+      server.RowsCleared(..) -> False
+    }
+  })
 }
 
 // The last row step and its foreign-key check look for one session's objects.
@@ -450,18 +550,12 @@ fn replaced_objects_of_a_live_recording(db: pog.Connection) -> Nil {
   )
   assert received(removed) == [two]
   time_passes(db, 7200)
-  let own = list.filter(_, fn(turn) {
-    case turn {
-      server.ObjectTried(session_id:, ..) -> session_id == id
-      server.RowsCleared(..) -> False
-    }
-  })
   let proving = server.Eraser(remove, fn(_) { server.Quiescent("check") })
-  assert own(drain(db, proving))
+  assert own(drain(db, proving), id)
     == [server.ObjectTried(id, one, server.ObjectDeleted, None)]
   assert received(removed) == [one]
   time_passes(db, 7200)
-  assert own(drain(db, proving)) == []
+  assert own(drain(db, proving), id) == []
   let assert Ok([_, _]) = server.read(db, objects, id, 0)
   let assert Ok(_) = server.fence(db, id)
   let _ = drain(db, proving)
@@ -489,7 +583,8 @@ fn fenced_again_repeats(db: pog.Connection) -> Nil {
   let _ = drain(db, working)
   assert drain(db, working) == []
   let assert Ok(_) = server.fence(db, id)
-  assert list.length(drain(db, working)) == 3
+  // The turn of the rows, and then each object.
+  assert list.length(drain(db, working)) == 4
   assert is_erased(db, id)
 }
 
@@ -573,12 +668,13 @@ fn released_database_is_upgraded() -> Nil {
       "fenced/uploaded", "missed-a-key/1", "open/late-upload",
       "open/open-upload", "open/replaced",
     ]
-  // The object that 0.2.0 deleted after its upload ended waits for a fence.
+  // The object that 0.2.0 deleted after its upload ended waits for a fence, and
+  // an erasure without rows for nothing.
   assert texts(
       old,
-      "SELECT object_key FROM retrace_deletion_objects WHERE due_at='infinity'",
+      "SELECT object_key FROM retrace_deletion_objects WHERE due_at='infinity' UNION ALL SELECT session_id FROM retrace_tombstones WHERE due_at='infinity' ORDER BY 1",
     )
-    == ["open/gone"]
+    == ["finished", "missed-a-key", "open/gone"]
   assert texts(old, "SELECT id||user_ref FROM retrace_sessions ORDER BY id")
     == ["fenced", "openperson"]
   assert is_erased(old, "finished")
