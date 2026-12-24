@@ -19,7 +19,7 @@ pub fn run() -> Nil {
     |> bucket.with_port(start())
   let store = s3.store(credentials, "checks")
   let answers: List(#(Int, StorageError)) = [
-    #(400, Refused),
+    #(400, Unavailable),
     #(403, Refused),
     #(404, Missing),
     #(408, Unavailable),
@@ -40,8 +40,12 @@ pub fn run() -> Nil {
         _ -> expected
       })
   })
+  let invalid = "400.InvalidRequest"
+  assert store.put(invalid, <<1>>) == Error(Refused)
+  assert s3.remove(credentials, "checks", invalid) == Error(Refused)
   let timeout = "400.RequestTimeout"
   assert store.put(timeout, <<1>>) == Error(Unavailable)
+  assert store.get(timeout) == Error(Unavailable)
   assert s3.remove(credentials, "checks", timeout) == Error(Unavailable)
   assert s3.remove(credentials, "checks", "404.NoSuchBucket") == Error(Refused)
   assert s3.remove(credentials, "checks", "404.NoSuchKey") == Ok(Nil)

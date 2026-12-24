@@ -378,7 +378,8 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
 
 - **`StorageError` has a new value, `Refused`.** Add it to every `case`. A store of your own returns it
   only when the provider answered that it did nothing, never for a timeout, because it ends the upload.
-  The S3 adapter returns it for 4xx answers except 404, 408 and 429.
+  The S3 adapter returns it for 4xx answers except 404, 408, 429, and a 400 whose code is
+  `RequestTimeout` or cannot be read.
 - **A 404 to a delete is no longer always a success.** `s3.remove` accepts it only with the S3 code
   `NoSuchKey`, and returns `Refused` for every other 404, such as a missing bucket. In a `remove` of your
   own, return `Missing` only when the store says that this object does not exist.

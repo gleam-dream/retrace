@@ -41,11 +41,13 @@ pub fn store(credentials: bucket.Credentials, name: String) -> ObjectStore {
 
 /// What an answer other than success means. A 4xx answer is a refusal, except a
 /// timeout and a request to slow down, which say nothing final. S3 answers a
-/// timeout with status 400 and the code `RequestTimeout`.
+/// timeout with status 400 and the code `RequestTimeout`, so a 400 without a
+/// code to read, as `get_object` returns it, is no refusal either.
 fn failure(status: Int, error: bucket.BucketError) -> StorageError {
   case status, error {
     _, bucket.S3Error(error: bucket.ErrorObject(code: "RequestTimeout", ..), ..)
     -> Unavailable
+    400, bucket.UnexpectedResponseError(_) -> Unavailable
     404, _ -> Missing
     408, _ | 429, _ -> Unavailable
     _, _ if status >= 400 && status < 500 -> Refused
