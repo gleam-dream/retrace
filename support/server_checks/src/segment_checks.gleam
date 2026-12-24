@@ -299,6 +299,8 @@ fn legacy_upgrade(
   Nil
 }
 
+// The first 33 batches are the whole range of a segment, and too large for one. The
+// last batch is another segment, and the next call archives it.
 fn oversized(
   db: pog.Connection,
   store: server.ObjectStore,
@@ -308,14 +310,20 @@ fn oversized(
   let session = grant.session
   let assert Ok(#(recorder, _)) = retrace.start(wire.origin(session), "0")
   let #(_, expected) =
-    opened.append(db, grant, recorder, 38, 1, string.repeat("x", 900_000))
+    opened.append(db, grant, recorder, 34 * 30, 30, string.repeat("x", 34_000))
   let assert Ok(Some(server.Archival(_, server.SegmentTooLarge))) =
     server.archive_segment_next(db, store, 0)
   assert keys(root, session.id) == []
-  let assert Ok(None) = server.archive_segment_next(db, store, 0)
   let unavailable =
     server.ObjectStore(store.put, fn(_) { Error(server.Unavailable) })
   let assert Ok(restored) = server.read(db, unavailable, session.id, 0)
+  assert restored == expected
+  assert server.archive_segment_next(db, store, 0)
+    == Ok(Some(server.Archival(session.id, server.BatchesArchived)))
+  let assert [key] = keys(root, session.id)
+  assert string.contains(key, "990-1020")
+  let assert Ok(None) = server.archive_segment_next(db, store, 0)
+  let assert Ok(restored) = server.read(db, store, session.id, 0)
   assert restored == expected
   Nil
 }

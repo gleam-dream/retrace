@@ -34,7 +34,7 @@ The time comes only from turns, never from uploads. So a recording that is still
 
 A worker calls again while it gets a result, and waits after `None` or an error, as with `delete_next`. It must report refused and damaged outcomes itself, because they are no errors.
 
-Two workers take different sessions, as long as a turn is faster than the wait. A slower turn can overlap with the next one of its session. That is safe, because a segment is published only while its plan is open, and a batch is uploaded with the same bytes under the same key.
+Two workers take different sessions, as long as a turn is faster than the wait. A slower turn can overlap with the next one of its session. That is safe, because a segment is published only while its plan is open, and a batch is uploaded with the same bytes under the same key. The plan is checked again in the transaction that changes the batches. Without that check, a late worker could point batches at an object that was replaced and deleted.
 
 A turn for batches and one for segments can work on the same session at the same time, as before.
 

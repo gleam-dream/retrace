@@ -38,10 +38,12 @@ pub fn run(db: pog.Connection) -> Nil {
   damaged_segment_does_not_keep_batches_in_the_database(db)
   // Its damaged session would be due again in the checks below.
   fence_all(db)
+  late_publication_loses_no_batch(db)
   changed_session_is_due_again_at_once(db)
+  unfinished_plan_does_not_wait_for_an_idle_session(db)
   fence_all(db)
   io.println(
-    "PASS archive turns: a failing session is tried once and holds back nobody, results that name the session, recovery after the wait, waits from a minute to an hour, an active recording among new sessions, two workers, a choice that another worker took, an upload in an open host transaction, a host transaction at repeatable read, separate turns for batches and segments and a session that changed during its turn",
+    "PASS archive turns: a failing session is tried once and holds back nobody, results that name the session, recovery after the wait, waits from a minute to an hour, an active recording among new sessions, two workers, a choice that another worker took, an upload in an open host transaction, a host transaction at repeatable read, separate turns for batches and segments, a publication after another worker's, a session that changed during its turn and an unfinished plan of an active session",
   )
 }
 
@@ -368,6 +370,45 @@ fn damaged_segment_does_not_keep_batches_in_the_database(
   assert drain(server.archive_next(db, _), store) == [archived(id)]
 }
 
+// A worker has read its segment back and stops for longer than the wait. Another
+// worker publishes the same plan, a late batch replaces that segment, and the
+// replaced object is deleted. The first worker must not point batches at it.
+fn late_publication_loses_no_batch(db: pog.Connection) -> Nil {
+  let #(grant, recorder) = recording(db)
+  let id = grant.session.id
+  let recorder = add_batch(db, grant, recorder)
+  let archive = server.archive_segment_next(db, _, 0)
+  let #(store, eraser) = opened.erasable()
+  let entered = process.new_subject()
+  let done = process.new_subject()
+  let slow =
+    server.ObjectStore(..store, get: fn(key) {
+      let bytes = store.get(key)
+      opened.pause(entered)
+      bytes
+    })
+  let _ = process.spawn(fn() { process.send(done, archive(slow)) })
+  let assert Ok(release) = process.receive(entered, 3000)
+  opened.time_passes(db, 60)
+  assert drain(archive, store) == [archived(id)]
+  let _ = add_batch(db, grant, recorder)
+  assert drain(archive, store) == [archived(id)]
+  delete_all(db, eraser)
+  process.send(release, Nil)
+  assert process.receive(done, 3000)
+    == Ok(Ok(Some(server.Archival(id, server.SessionChanged))))
+  let assert Ok(batches) = server.read(db, store, id, 0)
+  assert list.map(batches, fn(batch) { batch.checkpoint.sequence }) == [0, 1, 2]
+}
+
+fn delete_all(db: pog.Connection, eraser: server.Eraser) -> Nil {
+  case server.delete_next(db, eraser, 3600) {
+    Ok(None) -> Nil
+    Ok(Some(_)) -> delete_all(db, eraser)
+    Error(_) -> panic as "the store in memory deletes every object"
+  }
+}
+
 // While a segment turn reads a stored batch, `archive_next` archives the other
 // one. The segment turn stops, and the next call builds the segment.
 fn changed_session_is_due_again_at_once(db: pog.Connection) -> Nil {
@@ -385,4 +426,22 @@ fn changed_session_is_due_again_at_once(db: pog.Connection) -> Nil {
   assert server.archive_segment_next(db, changing, 0)
     == Ok(Some(server.Archival(id, server.SessionChanged)))
   assert drain(server.archive_segment_next(db, _, 0), store) == [archived(id)]
+}
+
+// The upload of a segment failed, and the recording went on. The next turn
+// publishes that segment, although the session is not idle.
+fn unfinished_plan_does_not_wait_for_an_idle_session(
+  db: pog.Connection,
+) -> Nil {
+  let #(grant, recorder) = recording(db)
+  let id = grant.session.id
+  let assert [Error(server.StoreUnanswered(..))] =
+    drain(
+      server.archive_segment_next(db, _, 0),
+      failing(id, server.Unavailable),
+    )
+  let _ = add_batch(db, grant, recorder)
+  opened.time_passes(db, 60)
+  assert drain(server.archive_segment_next(db, _, 3600), opened.memory())
+    == [archived(id)]
 }

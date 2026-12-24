@@ -111,11 +111,25 @@ fn publish(provider: Provider, key: String, bytes: BitArray) -> Nil
 @external(erlang, "quiescence_checks_ffi", "get")
 fn get(provider: Provider, key: String) -> Result(BitArray, server.StorageError)
 
+@external(erlang, "quiescence_checks_ffi", "remove")
+fn remove(provider: Provider, key: String) -> Result(Nil, server.StorageError)
+
 /// An object store in memory.
 pub fn memory() -> server.ObjectStore {
+  erasable().0
+}
+
+/// An object store in memory, and an eraser that deletes from it. The host says
+/// that every upload is over.
+pub fn erasable() -> #(server.ObjectStore, server.Eraser) {
   let provider = provider()
-  server.ObjectStore(fn(key, bytes) { Ok(publish(provider, key, bytes)) }, get(
-    provider,
-    _,
-  ))
+  #(
+    server.ObjectStore(
+      fn(key, bytes) { Ok(publish(provider, key, bytes)) },
+      get(provider, _),
+    ),
+    server.Eraser(remove(provider, _), fn(_) {
+      server.Quiescent("the checks wait for every upload")
+    }),
+  )
 }
