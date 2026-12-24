@@ -6,7 +6,7 @@ Recorded on 2026-12-24. The behavior is exercised by `support/server_checks` (`a
 
 ## Decision
 
-`archive_next` and `archive_segment_next` take the session that is due longest and has work. The turn is committed before the work, and it already sets the next turn as if the work failed. That is as long from now as the session's last batch is old, at least a minute and at most an hour. A turn that did its work makes the session due again at once.
+`archive_next` and `archive_segment_next` take the session that is due longest and has work. The turn is committed before the work, and it already sets the next turn as if the work failed. That is as long from now as the session's last batch is old, at least a minute and at most an hour. After a refusal, damage or an error that time stays. After any other outcome the session is due again at once, also when a fence or another worker changed it during the turn.
 
 The result names the session and the outcome. An error means only that the store or the database did not answer.
 
@@ -25,6 +25,8 @@ A session without a time is due, so no process can create a session that is neve
 A batch upload in a host's transaction locks the session's row until the host commits. The first turn of that session inserts a row that refers to it. PostgreSQL would let the insert wait, and every other worker that chose this session would wait too. So an upload takes the weaker lock `FOR NO KEY UPDATE`, which still excludes other changes of the row and lets such an insert through.
 
 When two workers choose the same session at the same time, one of them gets it. The other chooses again, so `None` always means that nothing was due.
+
+A session that changed during its turn can be due at once without an endless loop. Only a fence or the progress of another worker changes it.
 
 The time comes only from turns, never from uploads. So a recording that is still active keeps its place, and new sessions go behind it.
 

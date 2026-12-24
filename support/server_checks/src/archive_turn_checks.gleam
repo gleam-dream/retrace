@@ -36,9 +36,12 @@ pub fn run(db: pog.Connection) -> Nil {
   })
   fence_all(db)
   damaged_segment_does_not_keep_batches_in_the_database(db)
+  // Its damaged session would be due again in the checks below.
+  fence_all(db)
+  changed_session_is_due_again_at_once(db)
   fence_all(db)
   io.println(
-    "PASS archive turns: a failing session is tried once and holds back nobody, results that name the session, recovery after the wait, waits from a minute to an hour, an active recording among new sessions, two workers, a choice that another worker took, an upload in an open host transaction, a host transaction at repeatable read and separate turns for batches and segments",
+    "PASS archive turns: a failing session is tried once and holds back nobody, results that name the session, recovery after the wait, waits from a minute to an hour, an active recording among new sessions, two workers, a choice that another worker took, an upload in an open host transaction, a host transaction at repeatable read, separate turns for batches and segments and a session that changed during its turn",
   )
 }
 
@@ -363,4 +366,23 @@ fn damaged_segment_does_not_keep_batches_in_the_database(
       )),
     ]
   assert drain(server.archive_next(db, _), store) == [archived(id)]
+}
+
+// While a segment turn reads a stored batch, `archive_next` archives the other
+// one. The segment turn stops, and the next call builds the segment.
+fn changed_session_is_due_again_at_once(db: pog.Connection) -> Nil {
+  let #(grant, recorder) = recording(db)
+  let id = grant.session.id
+  let store = opened.memory()
+  assert drain(server.archive_next(db, _), store) == [archived(id)]
+  let _ = add_batch(db, grant, recorder)
+  let changing =
+    server.ObjectStore(..store, get: fn(key) {
+      assert server.archive_next(db, store)
+        == Ok(Some(server.Archival(id, server.BatchesArchived)))
+      store.get(key)
+    })
+  assert server.archive_segment_next(db, changing, 0)
+    == Ok(Some(server.Archival(id, server.SessionChanged)))
+  assert drain(server.archive_segment_next(db, _, 0), store) == [archived(id)]
 }

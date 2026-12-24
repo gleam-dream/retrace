@@ -66,10 +66,10 @@ needs no other rule than the result:
 - `Ok(None)`: nothing is due. Wait.
 - `Error(_)`: the store or the database did not answer. Wait. `StoreUnanswered` names the session.
 
-A session whose turn archived something is due again at once. After any other turn it waits as long as its last batch
-is old, at least a minute and at most an hour. Until then it holds back no other session, and it adds at most one
-upload attempt per turn. The two operations wait separately, so a segment that cannot be built does not keep new batches
-from `archive_next`.
+After `ArchiveRefused`, `ArchiveDamaged` or an error the session waits as long as its last batch is old, at least a
+minute and at most an hour. After any other outcome it is due again at once. While it waits, it holds back no other
+session, and it adds at most one upload attempt per turn. The two operations wait separately, so a segment that cannot
+be built does not keep new batches from `archive_next`.
 
 Two workers take different sessions. Keep a turn faster than a minute, for example with timeouts in your store. A slower
 one can overlap with the next turn of its session, which is safe but uploads twice.

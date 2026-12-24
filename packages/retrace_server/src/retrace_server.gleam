@@ -157,8 +157,8 @@ pub type ArchiveOutcome {
   /// The batches of this segment are larger than 32 MiB together. They stay where
   /// they are, and are not tried again until the session gets a new batch.
   SegmentTooLarge
-  /// A fence or another worker changed the session during the turn, so there was
-  /// nothing left to do.
+  /// A fence or another worker changed the session during the turn, so this turn
+  /// stopped. If the session still has work, it is due again at once.
   SessionChanged
   /// The store answered that it did not store or return this object, for example
   /// because the credentials expired. The session gets another turn. Report it:
@@ -511,10 +511,10 @@ const chunk_select =
 /// Call it again while it returns `Some`. `None` means that nothing is due, and an
 /// error that you should wait.
 ///
-/// A session is due again at once after a turn that archived something. After any
-/// other turn it waits as long as its last batch is old, at least a minute and at
-/// most an hour, so it holds back no other session. It waits separately for
-/// `archive_segment_next`.
+/// After `ArchiveRefused`, `ArchiveDamaged` or an error the session waits as long as
+/// its last batch is old, at least a minute and at most an hour, so it holds back no
+/// other session. After any other outcome it is due again at once. It waits
+/// separately for `archive_segment_next`.
 ///
 /// The upload is admitted durably before dispatch and outside the lock, so a failed
 /// or lost put leaves an attempt that keeps erasure incomplete until the host proves
@@ -589,14 +589,14 @@ fn archive_turn(
         Error(Unanswered(error)) -> Error(error)
       })
       use _ <- database(case outcome {
-        BatchesArchived | SegmentTooLarge ->
+        BatchesArchived | SegmentTooLarge | SessionChanged ->
           pog.query(
             "UPDATE retrace_archive_turns SET due_at=now() WHERE session_id=$1 AND kind=$2",
           )
           |> pog.parameter(pog.text(id))
           |> pog.parameter(pog.text(kind))
           |> execute(db)
-        SessionChanged | ArchiveRefused(_) | ArchiveDamaged(_) -> Ok(Nil)
+        ArchiveRefused(_) | ArchiveDamaged(_) -> Ok(Nil)
       })
       Ok(Some(Archival(id, outcome)))
     }
