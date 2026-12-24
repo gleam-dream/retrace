@@ -606,7 +606,8 @@ fn archive_turn(
 }
 
 /// `None` means that no session is due. When another worker claims the chosen
-/// session first, choose again.
+/// session first, choose again. The choice skips a session that is being deleted,
+/// and its lock keeps the chosen one until the turn that refers to it is written.
 fn claim_archive(
   db: pog.Connection,
   kind: String,
@@ -624,6 +625,7 @@ fn claim_archive(
         FROM retrace_sessions s LEFT JOIN retrace_archive_turns t ON t.session_id=s.id AND t.kind=$1
         WHERE coalesce(t.due_at,s.created_at)<=now() AND s.id IN (" <> waiting <> ") AND NOT EXISTS (SELECT 1 FROM retrace_tombstones f WHERE f.session_id=s.id)
         ORDER BY coalesce(t.due_at,s.created_at) LIMIT 1
+        FOR KEY SHARE OF s SKIP LOCKED
       ), claimed AS (
         INSERT INTO retrace_archive_turns AS t(session_id,kind,due_at) SELECT id,$1,next FROM chosen
         ON CONFLICT(session_id,kind) DO UPDATE SET due_at=EXCLUDED.due_at WHERE t.due_at<=now()

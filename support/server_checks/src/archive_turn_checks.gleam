@@ -35,6 +35,8 @@ pub fn run(db: pog.Connection, root: String) -> Nil {
     two_workers_take_two_sessions(db, store, archive)
     lost_choice_takes_the_next_session(db, store, archive)
     open_upload_does_not_delay_the_others(db, store, archive)
+    session_being_deleted_is_skipped(db, store, archive)
+    chosen_session_stays_until_its_claim(db, store, eraser, archive)
     turn_does_not_fail_a_host_transaction(db, store, archive)
   })
   fence_all(db)
@@ -47,7 +49,7 @@ pub fn run(db: pog.Connection, root: String) -> Nil {
   unfinished_plan_does_not_wait_for_an_idle_session(db, store)
   fence_all(db)
   io.println(
-    "PASS archive turns: a failing session is tried once and holds back nobody, results that name the session, recovery after the wait, waits from a minute to an hour, an active recording among new sessions, two workers, a choice that another worker took, an upload in an open host transaction, a host transaction at repeatable read, separate turns for batches and segments, a publication after another worker's, a session that changed during its turn, a read that crashes and an unfinished plan of an active session",
+    "PASS archive turns: a failing session is tried once and holds back nobody, results that name the session, recovery after the wait, waits from a minute to an hour, an active recording among new sessions, two workers, a choice that another worker took, an upload in an open host transaction, a deletion that is not committed yet, a deletion between the choice and the claim, a host transaction at repeatable read, separate turns for batches and segments, a publication after another worker's, a session that changed during its turn, a read that crashes and an unfinished plan of an active session",
   )
 }
 
@@ -338,6 +340,96 @@ fn open_upload_does_not_delay_the_others(
   assert process.receive(waiting, 3000)
     == Ok(Ok(Some(server.Archival(grant.session.id, server.BatchesArchived))))
   let _ = drain(archive, store)
+  Nil
+}
+
+// The rows of a session are deleted, but the transaction is still open. A worker
+// takes the next session and does not wait for the end of the deletion.
+fn session_being_deleted_is_skipped(
+  db: pog.Connection,
+  store: server.ObjectStore,
+  archive: Archive,
+) -> Nil {
+  let deleted = session(db)
+  let other = session(db)
+  let done = process.new_subject()
+  let assert Ok(Nil) =
+    pog.transaction(db, fn(tx) {
+      let assert Ok(_) = server.fence_in_transaction(tx, deleted)
+      exec(tx, "DELETE FROM retrace_chunks WHERE session_id=$1", deleted)
+      exec(tx, "DELETE FROM retrace_sessions WHERE id=$1", deleted)
+      let _ = process.spawn(fn() { process.send(done, archive(store)) })
+      assert process.receive(done, 2000)
+        == Ok(Ok(Some(server.Archival(other, server.BatchesArchived))))
+      Ok(Nil)
+    })
+  assert drain(archive, store) == []
+}
+
+// A worker has chosen a session, and a trigger stops it before it writes the turn.
+// Now the session is fenced and erased. The erasure waits for the claim, so the
+// claim does not refer to a session that is gone.
+fn chosen_session_stays_until_its_claim(
+  db: pog.Connection,
+  store: server.ObjectStore,
+  eraser: server.Eraser,
+  archive: Archive,
+) -> Nil {
+  let erased = session(db)
+  let other = session(db)
+  let claimed = process.new_subject()
+  let erasure = process.new_subject()
+  run_sql(
+    db,
+    "CREATE FUNCTION hold_claim() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM pg_advisory_xact_lock_shared(27); RETURN NEW; END'",
+  )
+  run_sql(
+    db,
+    "CREATE TRIGGER hold_claim BEFORE INSERT ON retrace_archive_turns FOR EACH ROW EXECUTE FUNCTION hold_claim()",
+  )
+  let assert Ok(Nil) =
+    pog.transaction(db, fn(tx) {
+      run_sql(tx, "SELECT 1 FROM pg_advisory_xact_lock(27)")
+      let _ = process.spawn(fn() { process.send(claimed, archive(store)) })
+      opened.wait_until_blocking(db, tx)
+      let assert Ok(_) = server.fence(db, erased)
+      let _ =
+        process.spawn(fn() {
+          process.send(erasure, server.erase(db, eraser, erased))
+        })
+      wait_until_done_or_blocked(db, erasure, 300)
+      Ok(Nil)
+    })
+  assert process.receive(claimed, 3000)
+    == Ok(Ok(Some(server.Archival(erased, server.SessionChanged))))
+  assert process.receive(erasure, 3000) == Ok(Ok(Some(server.Erased)))
+  run_sql(db, "DROP TRIGGER hold_claim ON retrace_archive_turns")
+  run_sql(db, "DROP FUNCTION hold_claim()")
+  assert drain(archive, store) == [archived(other)]
+}
+
+/// Wait until the erasure has answered, or waits for a lock besides the worker.
+/// An answer stays in the mailbox.
+fn wait_until_done_or_blocked(
+  db: pog.Connection,
+  erasure: process.Subject(answer),
+  tries: Int,
+) -> Nil {
+  let assert Ok(blocked) =
+    pog.query(
+      "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND cardinality(pg_blocking_pids(pid))>0",
+    )
+    |> pog.execute(db)
+  case process.receive(erasure, 10) {
+    Ok(answer) -> process.send(erasure, answer)
+    Error(Nil) if blocked.count >= 2 -> Nil
+    Error(Nil) if tries == 0 -> panic as "the erasure neither ends nor waits"
+    Error(Nil) -> wait_until_done_or_blocked(db, erasure, tries - 1)
+  }
+}
+
+fn run_sql(db: pog.Connection, sql: String) -> Nil {
+  let assert Ok(_) = pog.query(sql) |> pog.execute(db)
   Nil
 }
 
