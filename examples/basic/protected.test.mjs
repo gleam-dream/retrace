@@ -58,7 +58,7 @@ async function recordScenario() {
       observation.contract,
       "web",
     ),
-    new Config("local", "protected-test", 100, 1_048_576),
+    new Config("protected-test", 100, 1_048_576),
     async () => ({
       all: async () => [...rows].map(([key, body]) => ({ key, body })),
       put: async (key, body) => {

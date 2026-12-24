@@ -39,7 +39,6 @@ pub type Error {
   Unauthorized
   Conflict
   OutOfOrder(expected: Int, received: Int)
-  NotFound
   Storage(StorageError)
   CorruptArchive
   Deleted
@@ -1203,9 +1202,7 @@ fn snapshot_segment(
               |> pog.parameter(pog.int(archive.max_events))
               |> select(bounds_decoder, tx),
             )
-            use bound <- result.try(
-              list.first(bounds) |> result.replace_error(NotFound),
-            )
+            let bound = list.first(bounds) |> result.unwrap(#(start, 0))
             case bound.0 <= start, bound.1 > archive.max_batch_bytes {
               True, _ -> Ok(Finished(Skipped))
               False, True ->

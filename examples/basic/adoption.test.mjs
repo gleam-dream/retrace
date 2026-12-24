@@ -69,7 +69,7 @@ async function withRecording(clock, body) {
   const delivery = memoryDelivery();
   const started = capture.start_with_clock(
     new Metadata("Warehouse", domain.build, domain.contract, "web"),
-    new Config("local", "adoption-outbox", 100, 1_048_576),
+    new Config("adoption-outbox", 100, 1_048_576),
     delivery.storage,
     delivery.transport,
     // No window: each accepted transition is checked as its own batch.

@@ -44,7 +44,7 @@ const run = (effect, dispatch) =>
 test("failed projection never reaches codecs or delivery and stops capture without copying its error", () => {
   let [state] = capture.start_with_clock(
     new Metadata("opaque", "build", "contract", "web"),
-    new Config("local", "projection", 10, 10000),
+    new Config("projection", 10, 10000),
     async () => {
       throw Error("must not open");
     },
@@ -103,7 +103,7 @@ test("capture persists typed observations in order, keeps status out of history,
   });
   const result = capture.start_with_clock(
     new Metadata("Ada", "test-build", "test-v1", "web"),
-    new Config("local", "test", 10, 10000),
+    new Config("test", 10, 10000),
     async () => store,
     transport,
     0,
@@ -165,7 +165,7 @@ test("capture records nothing until the collector has opened the session", async
   const rows = new Map();
   [state, connect] = capture.start_with_clock(
     new Metadata("Ada", "build", "contract", "web"),
-    new Config("x", "x", 10, 10000),
+    new Config("x", 10, 10000),
     async () => ({
       all: async () => [...rows].map(([key, body]) => ({ key, body })),
       put: async (k, b) => void rows.set(k, b),
@@ -219,7 +219,7 @@ test("capture records nothing until the collector has opened the session", async
 test("capture refuses invalid metadata before starting anything", () => {
   const result = capture.start_with_clock(
     new Metadata("", "build", "contract", "web"),
-    new Config("x", "x", 1, 100),
+    new Config("x", 1, 100),
     async () => {
       throw Error("must not open");
     },
@@ -241,7 +241,7 @@ test("persistence failure remains visible and stops subsequent capture", async (
   };
   [state, effect] = capture.start_with_clock(
     new Metadata("Ada", "build", "contract", "web"),
-    new Config("x", "x", 2, 10000),
+    new Config("x", 2, 10000),
     async () => store,
     collector(refuse("must not upload")),
     0,
@@ -279,7 +279,7 @@ test("a collector that refuses to open the session stops capture visibly", async
   refusal.rejected = true;
   const [initial, connect] = capture.start_with_clock(
     new Metadata("Ada", "build", "contract", "web"),
-    new Config("x", "x", 10, 10000),
+    new Config("x", 10, 10000),
     async () => ({
       all: async () => [],
       put: async () => {},
@@ -327,7 +327,7 @@ async function batched(flushAfterMs, t, keepalive) {
   let effect;
   [recording.state, effect] = capture.start_with_clock(
     new Metadata("Ada", "test-build", "test-v1", "web"),
-    new Config("local", "batched", 100, 4000000),
+    new Config("batched", 100, 4000000),
     async () => store,
     transport,
     flushAfterMs,
