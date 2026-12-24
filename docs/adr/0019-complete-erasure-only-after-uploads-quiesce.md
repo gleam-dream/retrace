@@ -38,3 +38,5 @@ Every worker runs this version before retention is enabled, because an older wor
 A fence still takes the session lock, but it no longer waits for a PUT in flight. An in-flight PUT that finishes after the fence records its outcome, changes no pointers and returns `Deleted`.
 
 Provider versioning, snapshots, backups and physical deletion deadlines stay with the host.
+
+Superseded in part by [ADR 0026](0026-delete-one-object-per-turn-and-compute-the-end.md): a refused upload is over, `reconciled_at` is gone, and `migrate` upgrades a database from 0.1 or 0.2.

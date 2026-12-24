@@ -8,7 +8,9 @@ import bucket/get_object
 import bucket/put_object
 import gleam/httpc
 import gleam/result
-import retrace_server.{type ObjectStore, type StorageError, Missing, Unavailable}
+import retrace_server.{
+  type ObjectStore, type StorageError, Missing, Refused, Unavailable,
+}
 
 pub fn store(credentials: bucket.Credentials, name: String) -> ObjectStore {
   retrace_server.ObjectStore(
@@ -20,7 +22,7 @@ pub fn store(credentials: bucket.Credentials, name: String) -> ObjectStore {
       )
       put_object.response(response)
       |> result.replace(Nil)
-      |> result.map_error(fn(_) { Unavailable })
+      |> result.map_error(failure(response.status, _))
     },
     fn(key) {
       use response <- result.try(
@@ -31,10 +33,28 @@ pub fn store(credentials: bucket.Credentials, name: String) -> ObjectStore {
       case get_object.response(response) {
         Ok(get_object.Found(body)) -> Ok(body)
         Ok(get_object.NotFound) -> Error(Missing)
-        Error(_) -> Error(Unavailable)
+        Error(error) -> Error(failure(response.status, error))
       }
     },
   )
+}
+
+/// What an answer other than success means. A 4xx answer is a refusal, except a
+/// timeout and a request to slow down, which say nothing final. S3 answers a
+/// timeout with status 400 and the code `RequestTimeout`, so a 400 without a
+/// code to read, as `get_object` returns it, is no refusal either.
+fn failure(status: Int, error: bucket.BucketError) -> StorageError {
+  case status, error {
+    _, bucket.S3Error(error: bucket.ErrorObject(code: "RequestTimeout", ..), ..)
+    -> Unavailable
+    400, bucket.UnexpectedResponseError(_) -> Unavailable
+    400, bucket.S3Error(error: bucket.ErrorObject(code: "", ..), ..) ->
+      Unavailable
+    404, _ -> Missing
+    408, _ | 429, _ -> Unavailable
+    _, _ if status >= 400 && status < 500 -> Refused
+    _, _ -> Unavailable
+  }
 }
 
 fn send(request) {
@@ -61,7 +81,7 @@ pub fn create(
   }
 }
 
-/// Idempotent deletion adapter.
+/// Idempotent deletion adapter. An object that does not exist counts as deleted.
 pub fn remove(
   credentials: bucket.Credentials,
   name: String,
@@ -72,8 +92,12 @@ pub fn remove(
     |> delete_object.build(credentials)
     |> send,
   )
-  case response.status {
-    204 | 404 -> Ok(Nil)
-    _ -> Error(Unavailable)
+  case delete_object.response(response) {
+    Ok(_) -> Ok(Nil)
+    Error(bucket.S3Error(404, bucket.ErrorObject(code: "NoSuchKey", ..))) ->
+      Ok(Nil)
+    // Any other 404, such as a missing bucket, says nothing about the object.
+    Error(_) if response.status == 404 -> Error(Refused)
+    Error(error) -> Error(failure(response.status, error))
   }
 }
