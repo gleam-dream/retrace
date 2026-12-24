@@ -36,4 +36,4 @@ A host asks `erasure_status` whether a request is done. The result of a turn is 
 
 A successful upload under a key without an upload record would be missed. Every upload has one since 0.1.0, and `migrate` refuses older databases.
 
-An older worker would store replaced keys where nobody looks any more, so all of them stop before `migrate`.
+An older worker fails on the new tables: its transaction that publishes a segment and its deletion queries end in an error. So all of them stop before `migrate`.

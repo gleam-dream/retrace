@@ -293,8 +293,9 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   `InvalidBatch` only describes what a caller sent. A host that handles it when reading should
   handle `CorruptArchive` instead.
 - **Stop every process of an older version, then run `migrate`.** It upgrades a database from 0.1 or 0.2
-  in one statement. An older worker that still runs would store replaced keys where nobody looks any
-  more. Going back to 0.2.0 afterwards is not possible: its `migrate` refuses the new schema.
+  in one statement, completely or not at all, and you can run it again. An older worker that still runs
+  fails on the new tables: it cannot publish a segment or delete anything. Going back to 0.2.0 afterwards
+  is not possible: its `migrate` refuses the new schema.
 - **`delete_next` replaces `erase_next` and `reclaim_next`.** Call it again while it returns work. Each
   call now handles one object, not up to eight, so a loop that calls it once a second can fall behind.
 

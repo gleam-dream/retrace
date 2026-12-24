@@ -111,7 +111,7 @@ reason your `quiesced` function gave. Put nothing personal into that reason.
 ## Schema and database privileges
 
 `migrate` creates the schema, or upgrades one from 0.1 or 0.2. **Stop every process of an older version first.** An
-older worker would store replaced keys where nobody looks any more. A database from before 0.1.0 is refused with
+older worker fails on the new tables. A database from before 0.1.0 is refused with
 `UnsupportedSchema` and stays unchanged: start from an empty one.
 
 A restricted runtime role needs, on `retrace_tombstones`, `retrace_deletion_objects`, `retrace_sessions`,
