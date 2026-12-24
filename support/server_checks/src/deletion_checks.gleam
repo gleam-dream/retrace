@@ -31,6 +31,7 @@ pub fn run(db: pog.Connection) -> Nil {
   rows_do_not_wait_for_due_objects(db)
   fences_without_a_session_leave_the_queue(db)
   object_deleted_before_the_fence_is_repeated(db)
+  session_fenced_before_its_open_commits_is_erased(db)
   one_session_is_found_by_an_index(db)
   failed_objects_delay_only_themselves(db)
   slow_answers_lose_nothing(db)
@@ -269,6 +270,28 @@ fn object_deleted_before_the_fence_is_repeated(db: pog.Connection) -> Nil {
   let assert [server.ObjectTried(erasure: Some(server.Erased), ..)] =
     own(drain(db, working), id)
   Nil
+}
+
+// The host opens a session in its own transaction. Another connection fences it and
+// takes every turn that is due, if it can, before the host commits.
+fn session_fenced_before_its_open_commits_is_erased(db: pog.Connection) -> Nil {
+  let working = removing(fn(_) { Ok(Nil) })
+  let done = process.new_subject()
+  let assert Ok(#(id, early)) =
+    pog.transaction(db, fn(tx) {
+      let id = opened.grant(tx, "uncommitted").session.id
+      process.spawn(fn() {
+        let assert Ok(_) = server.fence(db, id)
+        let _ = drain(db, working)
+        process.send(done, Nil)
+      })
+      Ok(#(id, process.receive(done, 300)))
+    })
+  let assert Ok(_) = case early {
+    Ok(_) -> early
+    Error(_) -> process.receive(done, 5000)
+  }
+  assert is_erased(db, id)
 }
 
 /// The object turns of this session.

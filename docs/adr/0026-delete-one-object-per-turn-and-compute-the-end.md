@@ -18,6 +18,8 @@ When rows and first deletes are both due, each is equally likely to be next. Wit
 
 Every fence gives the session a turn for its rows, also a second fence and one for an unknown session. That turn makes the objects that were deleted before due for a repeat.
 
+`open` takes the session lock that a fence takes. So a fence waits until the transaction that opens the session has ended, and the turns after it see the session row.
+
 An upload that the store refused is over. The host is not asked about it.
 
 `migrate` recognizes its schema by a version in `retrace_schema`, and an upgrade is one statement that ends by writing it. `migrate` waits up to a day for it, because the 5 seconds that Pog waits by default are too few for a large database.

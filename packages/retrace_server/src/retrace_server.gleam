@@ -323,9 +323,13 @@ pub fn open(
   )
   let session = wire.session(random_token(16), metadata)
   let token = random_token(32)
+  // The session lock, so that a fence waits for the end of the caller's transaction.
+  // Otherwise its row turns could end before they can see this row.
   use _ <- result.try(
     pog.query(
-      "INSERT INTO retrace_sessions(id,user_ref,metadata,write_digest) VALUES($1,$2,$3,$4)",
+      "INSERT INTO retrace_sessions(id,user_ref,metadata,write_digest) SELECT $1,$2,$3,$4 FROM pg_advisory_xact_lock("
+      <> lock_key
+      <> ")",
     )
     |> pog.parameter(pog.text(session.id))
     |> pog.parameter(pog.text(session.user_ref))
@@ -639,16 +643,16 @@ pub fn write_attempts(
   |> select(attempt_decoder(), db)
 }
 
-/// A transaction-scoped lock also exists before first admission, so fencing an
-/// unknown session prevents its creation. Hash collisions only serialize work.
+/// Lock a session until the transaction ends, also when it has no row yet. Hash
+/// collisions only serialize work.
 fn lock_session(db: pog.Connection, id: String) -> Result(Nil, Error) {
   lock_query(id) |> run(db)
 }
 
+const lock_key = "hashtextextended('retrace:' || $1, 0)"
+
 fn lock_query(id: String) -> pog.Query(Nil) {
-  pog.query(
-    "SELECT 1 FROM pg_advisory_xact_lock(hashtextextended('retrace:' || $1, 0))",
-  )
+  pog.query("SELECT 1 FROM pg_advisory_xact_lock(" <> lock_key <> ")")
   |> pog.parameter(pog.text(id))
 }
 
