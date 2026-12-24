@@ -59,6 +59,14 @@ BEGIN
     session_id text NOT NULL REFERENCES retrace_sessions(id), start_sequence bigint NOT NULL,
     end_sequence bigint NOT NULL, observed_sequence bigint NOT NULL,
     PRIMARY KEY(session_id,start_sequence));
+  -- When a session gets its next turn of `archive_next` (batch) or
+  -- `archive_segment_next` (segment). Without a row it has had no turn yet and is due.
+  -- Not in retrace_sessions: a host transaction at repeatable read that uploads a
+  -- batch would fail after a turn had changed the row that it locks.
+  CREATE TABLE IF NOT EXISTS retrace_archive_turns (
+    session_id text NOT NULL REFERENCES retrace_sessions(id) ON DELETE CASCADE,
+    kind text NOT NULL CHECK(kind IN ('batch','segment')), due_at timestamptz NOT NULL,
+    PRIMARY KEY(session_id,kind));
 
   IF released THEN
     ALTER TABLE retrace_deletion_objects
@@ -94,6 +102,8 @@ BEGIN
   CREATE INDEX IF NOT EXISTS retrace_deletion_repeats ON retrace_deletion_objects(due_at) WHERE deleted_at IS NOT NULL;
   CREATE INDEX IF NOT EXISTS retrace_write_attempts_session ON retrace_write_attempts(session_id, state);
   CREATE INDEX IF NOT EXISTS retrace_user_sessions ON retrace_sessions(user_ref, updated_at DESC);
+  -- The batches that still have work for `archive_next` or `archive_segment_next`.
+  CREATE INDEX IF NOT EXISTS retrace_chunks_unsegmented ON retrace_chunks(session_id) WHERE payload IS NOT NULL OR archive_format=1;
   CREATE INDEX IF NOT EXISTS retrace_archive_session ON retrace_archive_objects(session_id);
   CREATE UNIQUE INDEX IF NOT EXISTS retrace_archive_one_plan ON retrace_archive_objects(session_id) WHERE state='planned';
   CREATE UNIQUE INDEX IF NOT EXISTS retrace_archive_current_segment ON retrace_archive_objects(session_id,start_sequence) WHERE state='current';

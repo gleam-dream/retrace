@@ -313,7 +313,8 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   is not possible: its `migrate` refuses the new schema.
 - **Plan time for `migrate`.** It took 11 to about 30 seconds for 1.8 million rows in `retrace_archive_objects`,
   2 million in `retrace_write_attempts` and 200,000 fences on a developer's machine. The time grows with
-  these rows. Until it ends, nobody can read or write `retrace_sessions`, `retrace_chunks`,
+  these rows. It also builds an index over `retrace_chunks`, which took half a second for a million small
+  batches. Until it ends, nobody can read or write `retrace_sessions`, `retrace_chunks`,
   `retrace_archive_objects`, `retrace_deletion_objects` and `retrace_tombstones`, and nobody can write
   `retrace_write_attempts`. It first waits for every open transaction that uses these tables. Call it on the
   pool, not inside `pog.transaction`, which ends after 5 seconds.
@@ -349,6 +350,52 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   }
   ```
 
+- **`archive_next` and `archive_segment_next` return what they did, and for which session.** Before, the
+  first session that failed was chosen again on every call, and no other session was archived. Now a
+  session that failed waits between a minute and an hour, and the next call takes another one.
+
+  ```gleam
+  // Before
+  case retrace_server.archive_segment_next(db, store, 60) {
+    Ok(True) -> work_again()
+    Ok(False) | Error(_) -> wait()
+  }
+
+  // After
+  case retrace_server.archive_segment_next(db, store, 60) {
+    Ok(Some(retrace_server.Archival(outcome: retrace_server.ArchiveRefused(_), ..) as turn))
+    | Ok(Some(retrace_server.Archival(outcome: retrace_server.ArchiveDamaged(_), ..) as turn)) -> {
+      report(turn)
+      work_again()
+    }
+    Ok(Some(_)) -> work_again()
+    Ok(None) | Error(_) -> wait()
+  }
+  ```
+
+  | Before                                        | Now                                              |
+  | --------------------------------------------- | ------------------------------------------------ |
+  | `Ok(True)`                                    | `BatchesArchived` or `SegmentTooLarge`           |
+  | `Ok(False)`, nothing to do                    | `Ok(None)`                                       |
+  | `Ok(False)`, another worker was faster        | `SessionChanged`                                 |
+  | `Error(Deleted)`, fenced during the turn      | `SessionChanged`                                 |
+  | `Error(Storage(Unavailable))`                 | `Error(StoreUnanswered(session_id, object_key))` |
+  | `Error(Storage(_))` for an upload             | `ArchiveRefused(object_key)`                     |
+  | `Error(Storage(Refused))` for a stored object | `ArchiveRefused(object_key)`                     |
+  | `Error(Storage(_))` for a stored object       | `ArchiveDamaged(object_key)`                     |
+  | `Error(CorruptArchive)`                       | `ArchiveDamaged(object_key)`                     |
+  | `Error(Database(error))`                      | `Error(DatabaseFailed(error))`                   |
+
+- **Report `ArchiveRefused` and `ArchiveDamaged`.** They are an `Ok`, so a loop that only watches for errors
+  does not notice that a session stays in PostgreSQL.
+- **`None` no longer means that everything is archived.** Sessions that failed can be waiting for their next
+  turn. The `pending` count of `sessions` shows only batches that are still in PostgreSQL. When
+  `archive_next` has stored all batches of a session, its segments can still fail, for example with
+  `ArchiveDamaged`, and `pending` is 0. So keep the reported outcomes.
+- **A restricted runtime role needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on `retrace_archive_turns`**, a
+  new table. Without them nothing is archived: both operations return `Error(DatabaseFailed(_))`.
+- **Recreate a database that an unreleased version from the main branch migrated.** It can lack
+  `retrace_archive_turns` although `migrate` answers `Ok(Nil)`, and then both archive operations fail.
 - **If you only used `reclaim_next`, you now need a `quiesced` function too.** `delete_next` takes an
   `Eraser(remove, quiesced)`, also for replaced objects of live recordings. It asks `quiesced` about each
   upload that failed or whose outcome is unknown. If it always answers `MayPublish`, those objects are

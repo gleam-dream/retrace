@@ -35,8 +35,8 @@ operations explicitly:
 | `sessions`                         | List the latest 100 sessions, optionally filtered by user reference                                                                  |
 | `read`                             | Read bounded pages serially in the calling process, validating their contents                                                        |
 | `read_concurrent`                  | Read the same ordered pages with an explicitly bounded number of independent adapter calls                                           |
-| `archive_next`                     | Legacy compatibility: archive one original batch per object                                                                          |
-| `archive_segment_next`             | Compact one idle session segment into a verified immutable generation                                                                |
+| `archive_next`                     | Legacy compatibility: take one turn that archives one original batch as one object                                                   |
+| `archive_segment_next`             | Take one turn that compacts one idle session segment into a verified immutable generation                                            |
 | `delete_next`                      | Take one turn of deletion: some rows of a fenced session, or one object                                                              |
 | `fence`, `erase`                   | Refuse a session for good on caller authority; take one deletion step for it now                                                     |
 | `erasure_status`, `write_attempts` | Read erasure progress, and list a session's upload attempts with their states                                                        |
@@ -54,6 +54,31 @@ shows HTTP wiring and worker ownership, and the
 [failure and recovery consumer](../../support/server_checks/src/retrace_server_checks.gleam)
 shows executable storage behavior. The contracts are in the
 [archive design](../../docs/design/design-layer.pdf).
+
+## Archiving in turns
+
+`archive_next` and `archive_segment_next` each handle one session per call, the one that is due longest. A worker
+needs no other rule than the result:
+
+- `Ok(Some(Archival(session_id, outcome)))`: this session had its turn. Call again. Also report `ArchiveRefused` and
+  `ArchiveDamaged`: the store refused, for example because the credentials expired, or a stored batch or object is not
+  what was recorded. These are not an `Error`.
+- `Ok(None)`: nothing is due. Wait.
+- `Error(_)`: the store or the database did not answer. Wait. `StoreUnanswered` names the session.
+
+After `ArchiveRefused`, `ArchiveDamaged` or an error the session waits as long as its last batch is old, at least a
+minute and at most an hour. After any other outcome it is due again at once. While it waits, it holds back no other
+session, and it adds at most one upload attempt per turn. The two operations wait separately, so a segment that cannot
+be built does not keep new batches from `archive_next`.
+
+`retrace_server/s3` reads every "not found" answer to a download as a missing object. So a wrong bucket name also gives
+`ArchiveDamaged`. Check the name before you look for a lost object.
+
+Two workers take different sessions. Keep a turn faster than a minute, for example with timeouts in your store. A slower
+one can overlap with the next turn of its session, which is safe but uploads twice.
+
+While the store is down, each session with a segment to upload keeps a prepared copy of it in PostgreSQL, at most 32 MiB.
+Plan disk space for that.
 
 ## Erasure and uploads with an unknown outcome
 
@@ -113,12 +138,12 @@ reason your `quiesced` function gave. Put nothing personal into that reason.
 ## Schema and database privileges
 
 `migrate` creates the schema, or upgrades one from 0.1 or 0.2. **Stop every process of an older version first.** An
-older worker fails on the new tables. An upgrade locks the tables until it ends. It took 11 to about 30 seconds for 1.8 million
-archive objects and 2 million uploads. A database from before 0.1.0 is refused with `UnsupportedSchema` and stays
-unchanged: start from an empty one.
+older worker fails on the new tables. An upgrade locks the tables until it ends. It took 11 to about 30 seconds for
+1.8 million archive objects and 2 million uploads. A database from before 0.1.0 is refused with `UnsupportedSchema` and
+stays unchanged: start from an empty one.
 
 A restricted runtime role needs, on `retrace_tombstones`, `retrace_deletion_objects`, `retrace_sessions`,
-`retrace_chunks`, `retrace_archive_objects`, `retrace_archive_deferrals` and `retrace_write_attempts`:
+`retrace_chunks`, `retrace_archive_objects`, `retrace_archive_deferrals`, `retrace_archive_turns` and `retrace_write_attempts`:
 `SELECT`, `INSERT`, `UPDATE` and `DELETE`. It also needs `USAGE` on the sequence
 `retrace_write_attempts_attempt_id_seq`, or admitting an attempt fails with `permission denied for sequence`.
 The [quiescence checks](../../support/server_checks/src/quiescence_checks.gleam) exercise archival and erasure

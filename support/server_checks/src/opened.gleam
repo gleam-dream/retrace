@@ -1,5 +1,6 @@
 //// Sessions for the checks, opened through the public server API.
 
+import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
 import gleam/option.{Some}
@@ -70,6 +71,17 @@ pub fn pause(entered: process.Subject(process.Subject(Nil))) -> Nil {
   Nil
 }
 
+/// Let this much time pass for every session that waits for a turn of archiving.
+pub fn time_passes(db: pog.Connection, seconds: Int) -> Nil {
+  let assert Ok(_) =
+    pog.query(
+      "UPDATE retrace_archive_turns SET due_at=due_at-$1*interval '1 second'",
+    )
+    |> pog.parameter(pog.int(seconds))
+    |> pog.execute(db)
+  Nil
+}
+
 /// Take steps for the session until it is erased.
 pub fn erase(db: pog.Connection, eraser: server.Eraser, id: String) -> Nil {
   assert steps(db, eraser, id, 200) == server.Erased
@@ -89,22 +101,28 @@ pub fn steps(
   }
 }
 
-type Provider
+/// Wait until another connection waits for a lock that this transaction holds.
+pub fn wait_until_blocking(db: pog.Connection, tx: pog.Connection) -> Nil {
+  let assert Ok(pog.Returned(rows: [backend], ..)) =
+    pog.query("SELECT pg_backend_pid()")
+    |> pog.returning(decode.field(0, decode.int, decode.success))
+    |> pog.execute(tx)
+  wait_for_blocked(db, backend, 300)
+}
 
-@external(erlang, "quiescence_checks_ffi", "provider")
-fn provider() -> Provider
-
-@external(erlang, "quiescence_checks_ffi", "publish")
-fn publish(provider: Provider, key: String, bytes: BitArray) -> Nil
-
-@external(erlang, "quiescence_checks_ffi", "get")
-fn get(provider: Provider, key: String) -> Result(BitArray, server.StorageError)
-
-/// An object store in memory.
-pub fn memory() -> server.ObjectStore {
-  let provider = provider()
-  server.ObjectStore(fn(key, bytes) { Ok(publish(provider, key, bytes)) }, get(
-    provider,
-    _,
-  ))
+fn wait_for_blocked(db: pog.Connection, backend: Int, tries: Int) -> Nil {
+  let assert Ok(blocked) =
+    pog.query(
+      "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))",
+    )
+    |> pog.parameter(pog.int(backend))
+    |> pog.execute(db)
+  case blocked.count, tries {
+    0, 0 -> panic as "no connection waits for the transaction"
+    0, _ -> {
+      process.sleep(10)
+      wait_for_blocked(db, backend, tries - 1)
+    }
+    _, _ -> Nil
+  }
 }
