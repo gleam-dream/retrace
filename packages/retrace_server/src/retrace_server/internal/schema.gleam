@@ -59,15 +59,16 @@ BEGIN
     session_id text NOT NULL REFERENCES retrace_sessions(id), start_sequence bigint NOT NULL,
     end_sequence bigint NOT NULL, observed_sequence bigint NOT NULL,
     PRIMARY KEY(session_id,start_sequence));
-  -- When a session gets its next turn of `archive_next` and `archive_segment_next`.
+  -- When a session gets its next turn of `archive_next` (batch) or
+  -- `archive_segment_next` (segment). Without a row it has had no turn yet and is due.
   -- Not in retrace_sessions: a host transaction at repeatable read that uploads a
   -- batch would fail after a turn had changed the row that it locks.
   CREATE TABLE IF NOT EXISTS retrace_archive_turns (
-    session_id text PRIMARY KEY REFERENCES retrace_sessions(id) ON DELETE CASCADE,
-    batch_due_at timestamptz NOT NULL DEFAULT now(), segment_due_at timestamptz NOT NULL DEFAULT now());
+    session_id text NOT NULL REFERENCES retrace_sessions(id) ON DELETE CASCADE,
+    kind text NOT NULL CHECK(kind IN ('batch','segment')), due_at timestamptz NOT NULL,
+    PRIMARY KEY(session_id,kind));
 
   IF released THEN
-    INSERT INTO retrace_archive_turns(session_id) SELECT id FROM retrace_sessions;
     ALTER TABLE retrace_deletion_objects
       DROP CONSTRAINT IF EXISTS retrace_deletion_objects_session_id_fkey,
       ADD COLUMN listed_at timestamptz NOT NULL DEFAULT now(),

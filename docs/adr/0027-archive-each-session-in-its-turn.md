@@ -10,7 +10,7 @@ Recorded on 2026-12-24. The behavior is exercised by `support/server_checks` (`a
 
 The result names the session and the outcome. An error means only that the store or the database did not answer.
 
-Each session has two times, one for batches and one for segments. They are in a table of their own, `retrace_archive_turns`, and not in the session's row.
+Each session has two times, one for batches and one for segments. They are in a table of their own, `retrace_archive_turns`, and not in the session's row. A session without such a time has had no turn yet, and it is due since it was opened. Only a turn writes the times.
 
 ## Rationale
 
@@ -19,6 +19,12 @@ Both operations used to choose the same first session until it succeeded. When i
 One time for both operations would hide work. A segment also takes batches that `archive_next` stored before. When one of those objects is damaged, every segment turn of the session fails. A host that calls both operations, segments first, would then spend each turn of the session on the failure, and its new batches would never leave PostgreSQL.
 
 A host can upload a batch in its own transaction at repeatable read. That locks the session's row. If a turn had changed the row since the transaction began, PostgreSQL would end the transaction with the error 40001. A change in another table does not.
+
+A session without a time is due, so no process can create a session that is never archived. If `open` had to write the time, a process that did not do so would create one, and nobody would notice.
+
+A batch upload in a host's transaction locks the session's row until the host commits. The first turn of that session inserts a row that refers to it. PostgreSQL would let the insert wait, and every other worker that chose this session would wait too. So an upload takes the weaker lock `FOR NO KEY UPDATE`, which still excludes other changes of the row and lets such an insert through.
+
+When two workers choose the same session at the same time, one of them gets it. The other chooses again, so `None` always means that nothing was due.
 
 The time comes only from turns, never from uploads. So a recording that is still active keeps its place, and new sessions go behind it.
 
@@ -31,5 +37,3 @@ Two workers take different sessions, as long as a turn is faster than the wait. 
 A turn for batches and one for segments can work on the same session at the same time, as before.
 
 While the store is down, each session that has a segment to upload gets a plan, and a plan holds a copy of that segment in PostgreSQL, at most 32 MiB for each session. Before, only the first session got that far.
-
-Every session needs its row in `retrace_archive_turns`. `open` and `migrate` create it, and it goes with the session's row. A session that a process of version 0.2 opens after the upgrade has none and is never archived. So all of them stop before `migrate`.

@@ -365,9 +365,9 @@ pub fn open(
   // Otherwise its row turns could end before they can see this row.
   use _ <- result.try(
     pog.query(
-      "WITH opened AS (INSERT INTO retrace_sessions(id,user_ref,metadata,write_digest) SELECT $1,$2,$3,$4 FROM pg_advisory_xact_lock("
+      "INSERT INTO retrace_sessions(id,user_ref,metadata,write_digest) SELECT $1,$2,$3,$4 FROM pg_advisory_xact_lock("
       <> lock_key
-      <> ") RETURNING id) INSERT INTO retrace_archive_turns(session_id) SELECT id FROM opened",
+      <> ")",
     )
     |> pog.parameter(pog.text(session.id))
     |> pog.parameter(pog.text(session.user_ref))
@@ -407,7 +407,7 @@ pub fn accept_in_transaction(
   use _ <- result.try(require_live(tx, batch.session.id))
   use heads <- result.try(
     pog.query(
-      "SELECT sequence,elapsed_ms,metadata,write_digest FROM retrace_sessions WHERE id=$1 FOR UPDATE",
+      "SELECT sequence,elapsed_ms,metadata,write_digest FROM retrace_sessions WHERE id=$1 FOR NO KEY UPDATE",
     )
     |> pog.parameter(pog.text(batch.session.id))
     |> select(head_decoder(), tx),
@@ -527,7 +527,7 @@ pub fn archive_next(
 ) -> Result(Option(Archival), WorkerError) {
   use id <- archive_turn(
     db,
-    "batch_due_at",
+    "batch",
     "SELECT session_id FROM retrace_chunks WHERE payload IS NOT NULL",
     [],
   )
@@ -569,31 +569,18 @@ pub fn archive_next(
   |> result.replace(Ok(BatchesArchived))
 }
 
-/// Take the turn of the session that is due longest among those that `waiting`
-/// selects. `due` is the column with the time for this kind of turn. The turn
-/// commits before the work, and already sets the next one as if the work failed.
+/// Take the turn of this kind, `batch` or `segment`, of the session that is due
+/// longest among those that `waiting` selects. The turn commits before the work,
+/// and already sets the next one as if the work failed. The values for `waiting`
+/// start at `$2`.
 fn archive_turn(
   db: pog.Connection,
-  due: String,
+  kind: String,
   waiting: String,
   parameters: List(pog.Value),
   work: fn(String) -> Result(ArchiveOutcome, Stop),
 ) -> Result(Option(Archival), WorkerError) {
-  use claimed <- database(
-    pog.query(
-      "UPDATE retrace_archive_turns SET "
-      <> due
-      <> "=now()+least(greatest(now()-(SELECT updated_at FROM retrace_sessions WHERE id=session_id),interval '1 minute'),interval '1 hour') WHERE session_id=(SELECT session_id FROM retrace_archive_turns t WHERE "
-      <> due
-      <> "<=now() AND session_id IN ("
-      <> waiting
-      <> ") AND NOT EXISTS (SELECT 1 FROM retrace_tombstones f WHERE f.session_id=t.session_id) ORDER BY "
-      <> due
-      <> " LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED) RETURNING session_id",
-    )
-    |> list.fold(parameters, _, pog.parameter)
-    |> first(decode.field(0, decode.string, decode.success), db),
-  )
+  use claimed <- database(claim_archive(db, kind, waiting, parameters))
   case claimed {
     None -> Ok(None)
     Some(id) -> {
@@ -604,16 +591,50 @@ fn archive_turn(
       use _ <- database(case outcome {
         BatchesArchived | SegmentTooLarge ->
           pog.query(
-            "UPDATE retrace_archive_turns SET "
-            <> due
-            <> "=now() WHERE session_id=$1",
+            "UPDATE retrace_archive_turns SET due_at=now() WHERE session_id=$1 AND kind=$2",
           )
           |> pog.parameter(pog.text(id))
+          |> pog.parameter(pog.text(kind))
           |> execute(db)
         SessionChanged | ArchiveRefused(_) | ArchiveDamaged(_) -> Ok(Nil)
       })
       Ok(Some(Archival(id, outcome)))
     }
+  }
+}
+
+/// `None` means that no session is due. When another worker claims the chosen
+/// session first, choose again.
+fn claim_archive(
+  db: pog.Connection,
+  kind: String,
+  waiting: String,
+  parameters: List(pog.Value),
+) -> Result(Option(String), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use claimed <- decode.field(1, decode.bool)
+    decode.success(#(id, claimed))
+  }
+  use chosen <- result.try(
+    pog.query("WITH chosen AS MATERIALIZED (
+        SELECT s.id,now()+least(greatest(now()-s.updated_at,interval '1 minute'),interval '1 hour') AS next
+        FROM retrace_sessions s LEFT JOIN retrace_archive_turns t ON t.session_id=s.id AND t.kind=$1
+        WHERE coalesce(t.due_at,s.created_at)<=now() AND s.id IN (" <> waiting <> ") AND NOT EXISTS (SELECT 1 FROM retrace_tombstones f WHERE f.session_id=s.id)
+        ORDER BY coalesce(t.due_at,s.created_at) LIMIT 1
+      ), claimed AS (
+        INSERT INTO retrace_archive_turns AS t(session_id,kind,due_at) SELECT id,$1,next FROM chosen
+        ON CONFLICT(session_id,kind) DO UPDATE SET due_at=EXCLUDED.due_at WHERE t.due_at<=now()
+        RETURNING t.session_id
+      ) SELECT id,EXISTS(SELECT 1 FROM claimed) FROM chosen")
+    |> pog.parameter(pog.text(kind))
+    |> list.fold(parameters, _, pog.parameter)
+    |> first(decoder, db),
+  )
+  case chosen {
+    None -> Ok(None)
+    Some(#(id, True)) -> Ok(Some(id))
+    Some(#(_, False)) -> claim_archive(db, kind, waiting, parameters)
   }
 }
 
@@ -1314,10 +1335,10 @@ pub fn archive_segment_next(
 ) -> Result(Option(Archival), WorkerError) {
   use id <- archive_turn(
     db,
-    "segment_due_at",
+    "segment",
     "SELECT session_id FROM retrace_archive_objects WHERE state='planned' UNION ALL SELECT c.session_id"
       <> unsegmented
-      <> " AND s.updated_at<=now()-($1 * interval '1 second')",
+      <> " AND s.updated_at<=now()-($2 * interval '1 second')",
     [pog.int(int.max(idle_seconds, 0))],
   )
   use plan <- result.try(prepare_segment(db, store, id))

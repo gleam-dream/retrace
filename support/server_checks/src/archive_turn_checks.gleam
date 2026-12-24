@@ -30,13 +30,15 @@ pub fn run(db: pog.Connection) -> Nil {
     wait_grows_to_an_hour(db, archive)
     active_recording_gets_its_turns(db, archive)
     two_workers_take_two_sessions(db, archive)
+    lost_choice_takes_the_next_session(db, archive)
+    open_upload_does_not_delay_the_others(db, archive)
     turn_does_not_fail_a_host_transaction(db, archive)
   })
   fence_all(db)
   damaged_segment_does_not_keep_batches_in_the_database(db)
   fence_all(db)
   io.println(
-    "PASS archive turns: a failing session is tried once and holds back nobody, results that name the session, recovery after the wait, waits from a minute to an hour, an active recording among new sessions, two workers, a host transaction at repeatable read and separate turns for batches and segments",
+    "PASS archive turns: a failing session is tried once and holds back nobody, results that name the session, recovery after the wait, waits from a minute to an hour, an active recording among new sessions, two workers, a choice that another worker took, an upload in an open host transaction, a host transaction at repeatable read and separate turns for batches and segments",
   )
 }
 
@@ -249,6 +251,70 @@ fn two_workers_take_two_sessions(db: pog.Connection, archive: Archive) -> Nil {
     let assert Ok(_) = process.receive(done, 10_000)
   })
   assert list.map(ids, attempts(db, _)) == list.repeat(1, 40)
+}
+
+// Two workers choose the same session at the same time. The one that comes second
+// takes the next session. `None` would say that nothing is due.
+fn lost_choice_takes_the_next_session(
+  db: pog.Connection,
+  archive: Archive,
+) -> Nil {
+  let first = session(db)
+  let second = session(db)
+  let store = opened.memory()
+  let done = process.new_subject()
+  let assert Ok(Nil) =
+    pog.transaction(db, fn(tx) {
+      exec(
+        tx,
+        "INSERT INTO retrace_archive_turns SELECT $1,kind,now()+interval '1 minute' FROM (VALUES('batch'),('segment')) kinds(kind)",
+        first,
+      )
+      let _ = process.spawn(fn() { process.send(done, archive(store)) })
+      // The worker has chosen the first session and waits for this transaction.
+      assert process.receive(done, 300) == Error(Nil)
+      Ok(Nil)
+    })
+  assert process.receive(done, 3000)
+    == Ok(Ok(Some(server.Archival(second, server.BatchesArchived))))
+  opened.time_passes(db, 60)
+  assert drain(archive, store) == [archived(first)]
+}
+
+// A host uploads a batch in its own transaction, which is still open. A worker
+// that takes this session waits for it. Another worker archives the next session.
+fn open_upload_does_not_delay_the_others(
+  db: pog.Connection,
+  archive: Archive,
+) -> Nil {
+  let #(grant, recorder) = recording(db)
+  let other = session(db)
+  let store = opened.memory()
+  let waiting = process.new_subject()
+  let done = process.new_subject()
+  let assert Ok(#(_, entry)) =
+    retrace.record(recorder, wire.Event("Add", "1"), 5)
+  let assert Ok(2) =
+    pog.transaction(db, fn(tx) {
+      let accepted =
+        server.accept_in_transaction(
+          tx,
+          wire.Upload(
+            grant.token,
+            wire.Batch(grant.session, retrace.checkpoint(recorder, "0"), [entry]),
+          ),
+        )
+      let _ = process.spawn(fn() { process.send(waiting, archive(store)) })
+      assert process.receive(waiting, 300) == Error(Nil)
+      let _ = process.spawn(fn() { process.send(done, archive(store)) })
+      assert process.receive(done, 2000)
+        == Ok(Ok(Some(server.Archival(other, server.BatchesArchived))))
+      accepted
+    })
+  assert process.receive(waiting, 3000)
+    == Ok(Ok(Some(server.Archival(grant.session.id, server.BatchesArchived))))
+  let _ = drain(archive, store)
+  Nil
 }
 
 // A turn commits between the first statement of a host's transaction and its

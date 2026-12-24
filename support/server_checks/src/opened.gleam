@@ -74,7 +74,7 @@ pub fn pause(entered: process.Subject(process.Subject(Nil))) -> Nil {
 pub fn time_passes(db: pog.Connection, seconds: Int) -> Nil {
   let assert Ok(_) =
     pog.query(
-      "UPDATE retrace_archive_turns SET batch_due_at=batch_due_at-$1*interval '1 second',segment_due_at=segment_due_at-$1*interval '1 second'",
+      "UPDATE retrace_archive_turns SET due_at=due_at-$1*interval '1 second'",
     )
     |> pog.parameter(pog.int(seconds))
     |> pog.execute(db)

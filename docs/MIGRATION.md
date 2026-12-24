@@ -309,8 +309,7 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   handle `CorruptArchive` instead.
 - **Stop every process of an older version, then run `migrate`.** It upgrades a database from 0.1 or 0.2
   in one statement, completely or not at all, and you can run it again. An older worker that still runs
-  fails on the new tables: it cannot publish a segment or delete anything. A session that an older
-  process opens after the upgrade is never archived. Going back to 0.2.0 afterwards
+  fails on the new tables: it cannot publish a segment or delete anything. Going back to 0.2.0 afterwards
   is not possible: its `migrate` refuses the new schema.
 - **Plan time for `migrate`.** It took 11 to about 30 seconds for 1.8 million rows in `retrace_archive_objects`,
   2 million in `retrace_write_attempts` and 200,000 fences on a developer's machine. The time grows with
@@ -391,7 +390,7 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
 - **`None` no longer means that everything is archived.** Sessions that failed can be waiting for their next
   turn. The `pending` count of `sessions` still shows them.
 - **A restricted runtime role needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on `retrace_archive_turns`**, a
-  new table. Without it `open` fails, so no new recording starts.
+  new table. Without them nothing is archived: both operations return `Error(DatabaseFailed(_))`.
 - **If you only used `reclaim_next`, you now need a `quiesced` function too.** `delete_next` takes an
   `Eraser(remove, quiesced)`, also for replaced objects of live recordings. It asks `quiesced` about each
   upload that failed or whose outcome is unknown. If it always answers `MayPublish`, those objects are
