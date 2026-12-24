@@ -24,7 +24,7 @@ A session without a time is due, so no process can create a session that is neve
 
 A batch upload in a host's transaction locks the session's row until the host commits. The first turn of that session inserts a row that refers to it. PostgreSQL would let the insert wait, and every other worker that chose this session would wait too. So an upload takes the weaker lock `FOR NO KEY UPDATE`, which still excludes other changes of the row and lets such an insert through.
 
-When two workers choose the same session at the same time, one of them gets it. The other chooses again, so `None` always means that nothing was due.
+When two workers choose the same session at the same time, one of them gets it. The other chooses again, so `None` always means that nothing was due. With a very large backlog, choosing takes longer than claiming, and several workers repeat each other's choice. More workers then do not make archiving faster.
 
 A session that changed during its turn can be due at once without an endless loop. Only a fence or the progress of another worker changes it.
 
