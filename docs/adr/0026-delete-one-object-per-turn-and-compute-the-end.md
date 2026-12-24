@@ -44,7 +44,7 @@ A host asks `erasure_status` whether a request is done. The result of a turn is 
 
 A successful upload under a key without an upload record would be missed. Every upload has one since 0.1.0, and `migrate` refuses older databases.
 
-The upgrade locks the tables until it ends. It took 14 to 18 seconds for 1.8 million archive objects, 2 million uploads and 200,000 fences.
+The upgrade locks the tables until it ends. It took 11 to about 30 seconds for 1.8 million archive objects, 2 million uploads and 200,000 fences.
 
 An older worker fails on the new tables: its transaction that publishes a segment and its deletion queries end in an error. So all of them stop before `migrate`.
 

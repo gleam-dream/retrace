@@ -296,12 +296,21 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   in one statement, completely or not at all, and you can run it again. An older worker that still runs
   fails on the new tables: it cannot publish a segment or delete anything. Going back to 0.2.0 afterwards
   is not possible: its `migrate` refuses the new schema.
-- **Plan time for `migrate`.** It took 14 to 18 seconds for 1.8 million rows in `retrace_archive_objects`,
+- **Plan time for `migrate`.** It took 11 to about 30 seconds for 1.8 million rows in `retrace_archive_objects`,
   2 million in `retrace_write_attempts` and 200,000 fences on a developer's machine. The time grows with
   these rows. Until it ends, nobody can read or write `retrace_sessions`, `retrace_chunks`,
   `retrace_archive_objects`, `retrace_deletion_objects` and `retrace_tombstones`, and nobody can write
   `retrace_write_attempts`. It first waits for every open transaction that uses these tables. Call it on the
   pool, not inside `pog.transaction`, which ends after 5 seconds.
+- **If `migrate` is stopped, wait for the server.** When your process ends early, PostgreSQL does not notice.
+  It continues the statement to its end, with all locks held, and only then undoes it. A new `migrate`
+  waits until then and starts from the beginning. So wait, or end that server process first:
+
+  ```sql
+  SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+  WHERE state='active' AND query LIKE 'DO $retrace$%';
+  ```
+
 - **`delete_next` replaces `erase_next` and `reclaim_next`.** Call it again while it returns work. Each
   call now handles one object, not up to eight, so a loop that calls it once a second can fall behind.
 

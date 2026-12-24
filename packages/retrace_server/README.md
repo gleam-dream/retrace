@@ -112,7 +112,7 @@ reason your `quiesced` function gave. Put nothing personal into that reason.
 ## Schema and database privileges
 
 `migrate` creates the schema, or upgrades one from 0.1 or 0.2. **Stop every process of an older version first.** An
-older worker fails on the new tables. An upgrade locks the tables until it ends. It took 14 to 18 seconds for 1.8 million
+older worker fails on the new tables. An upgrade locks the tables until it ends. It took 11 to about 30 seconds for 1.8 million
 archive objects and 2 million uploads. A database from before 0.1.0 is refused with `UnsupportedSchema` and stays
 unchanged: start from an empty one.
 
