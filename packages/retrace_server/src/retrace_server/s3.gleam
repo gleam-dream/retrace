@@ -6,7 +6,6 @@ import bucket/create_bucket
 import bucket/delete_object
 import bucket/get_object
 import bucket/put_object
-import gleam/http/response.{type Response}
 import gleam/httpc
 import gleam/result
 import retrace_server.{
@@ -23,7 +22,7 @@ pub fn store(credentials: bucket.Credentials, name: String) -> ObjectStore {
       )
       put_object.response(response)
       |> result.replace(Nil)
-      |> result.replace_error(failure(response))
+      |> result.map_error(failure(response.status, _))
     },
     fn(key) {
       use response <- result.try(
@@ -34,20 +33,23 @@ pub fn store(credentials: bucket.Credentials, name: String) -> ObjectStore {
       case get_object.response(response) {
         Ok(get_object.Found(body)) -> Ok(body)
         Ok(get_object.NotFound) -> Error(Missing)
-        Error(_) -> Error(failure(response))
+        Error(error) -> Error(failure(response.status, error))
       }
     },
   )
 }
 
 /// What an answer other than success means. A 4xx answer is a refusal, except a
-/// timeout and a request to slow down, which say nothing final.
-fn failure(response: Response(body)) -> StorageError {
-  case response.status {
-    404 -> Missing
-    408 | 429 -> Unavailable
-    status if status >= 400 && status < 500 -> Refused
-    _ -> Unavailable
+/// timeout and a request to slow down, which say nothing final. S3 answers a
+/// timeout with status 400 and the code `RequestTimeout`.
+fn failure(status: Int, error: bucket.BucketError) -> StorageError {
+  case status, error {
+    _, bucket.S3Error(error: bucket.ErrorObject(code: "RequestTimeout", ..), ..)
+    -> Unavailable
+    404, _ -> Missing
+    408, _ | 429, _ -> Unavailable
+    _, _ if status >= 400 && status < 500 -> Refused
+    _, _ -> Unavailable
   }
 }
 
@@ -92,6 +94,6 @@ pub fn remove(
       Ok(Nil)
     // Any other 404, such as a missing bucket, says nothing about the object.
     Error(_) if response.status == 404 -> Error(Refused)
-    Error(_) -> Error(failure(response))
+    Error(error) -> Error(failure(response.status, error))
   }
 }

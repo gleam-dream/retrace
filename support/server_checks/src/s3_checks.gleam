@@ -40,6 +40,9 @@ pub fn run() -> Nil {
         _ -> expected
       })
   })
+  let timeout = "400.RequestTimeout"
+  assert store.put(timeout, <<1>>) == Error(Unavailable)
+  assert s3.remove(credentials, "checks", timeout) == Error(Unavailable)
   assert s3.remove(credentials, "checks", "404.NoSuchBucket") == Error(Refused)
   assert s3.remove(credentials, "checks", "404.NoSuchKey") == Ok(Nil)
   assert s3.remove(credentials, "checks", "204") == Ok(Nil)
