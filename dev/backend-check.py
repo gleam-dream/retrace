@@ -2,12 +2,11 @@
 
 import concurrent.futures
 import json
-import os
 import urllib.error
 import urllib.request
 import uuid
 
-BASE = os.environ.get("RETRACE_ENDPOINT", "http://127.0.0.1:4417")
+BASE = "http://127.0.0.1:4417"
 
 
 def call(path, body=None):

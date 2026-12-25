@@ -4,7 +4,7 @@ import {
 } from "../examples/advanced/node_modules/@playwright/test/index.mjs";
 import { mkdir } from "node:fs/promises";
 const user = `browser-${Date.now()}`,
-  appUrl = process.env.RETRACE_APP_URL || "http://127.0.0.1:5190",
+  appUrl = "http://127.0.0.1:5190",
   viewerUrl = "http://127.0.0.1:5191",
   endpoint = "http://127.0.0.1:4417";
 await mkdir(".artifacts/viewer-check", { recursive: true });

@@ -35,6 +35,12 @@ retrace = ">= 0.2.0 and < 0.3.0"
 retrace_frontend = ">= 0.3.0 and < 0.4.0"
 ```
 
+This version works with a 0.2 collector or `retrace_server`. The packaged transport
+and viewer source send no access token. A collector that requires one needs a custom
+transport and source, or a proxy that adds the header, as the
+[collector README](https://github.com/gleam-dream/retrace/blob/main/support/collector/README.md#access)
+describes.
+
 Commit `gleam.toml` and `manifest.toml` to retain the resolved versions.
 
 ## Quick usage

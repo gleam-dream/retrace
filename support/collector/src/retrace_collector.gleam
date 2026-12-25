@@ -23,7 +23,6 @@ import mist
 import pog
 import retrace/wire
 import retrace_server.{type ObjectStore}
-import retrace_server/directory
 import retrace_server/s3
 
 fn env(name: String, fallback: String) -> String {
@@ -196,30 +195,19 @@ pub fn main() -> Nil {
   let assert Ok(started) = config |> pog.pool_size(4) |> pog.start
   let db = started.data
   let assert Ok(_) = retrace_server.migrate(db)
-  let store = case env("RETRACE_OBJECT_STORE", "s3") {
-    "directory" -> directory.store(env("RETRACE_OBJECT_DIR", ".local/objects"))
-    _ -> {
-      let credentials =
-        bucket.credentials(
-          env("S3_HOST", "127.0.0.1"),
-          env("S3_ACCESS_KEY", "retrace-local"),
-          env("S3_SECRET_KEY", "retrace-local-development-only"),
-        )
-        |> bucket.with_port(number("S3_PORT", 8337))
-        |> bucket.with_region("us-east-1")
-        |> bucket.with_scheme(http.Http)
-      let name = env("S3_BUCKET", "retrace")
-      let assert Ok(_) = s3.create(credentials, name)
-      s3.store(credentials, name)
-    }
-  }
-  case env("RETRACE_ARCHIVE_WORKER", "on") {
-    "on" -> {
-      let _ = process.spawn(fn() { archive_loop(db, store) })
-      Nil
-    }
-    _ -> Nil
-  }
+  let credentials =
+    bucket.credentials(
+      env("S3_HOST", "127.0.0.1"),
+      env("S3_ACCESS_KEY", "retrace-local"),
+      env("S3_SECRET_KEY", "retrace-local-development-only"),
+    )
+    |> bucket.with_port(number("S3_PORT", 8337))
+    |> bucket.with_region("us-east-1")
+    |> bucket.with_scheme(http.Http)
+  let name = env("S3_BUCKET", "retrace")
+  let assert Ok(_) = s3.create(credentials, name)
+  let store = s3.store(credentials, name)
+  let _ = process.spawn(fn() { archive_loop(db, store) })
   let access = access_from_env()
   case access.token {
     Some(_) -> Nil
@@ -231,7 +219,7 @@ pub fn main() -> Nil {
   let assert Ok(_) =
     mist.new(handler(access, db, store))
     |> mist.bind("127.0.0.1")
-    |> mist.port(number("RETRACE_PORT", 4417))
+    |> mist.port(4417)
     |> mist.start
   io.println(
     "Retrace collector listening on loopback; local development routes only",
