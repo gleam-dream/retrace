@@ -35,6 +35,8 @@ retrace = ">= 0.2.0 and < 0.3.0"
 retrace_frontend = ">= 0.3.0 and < 0.4.0"
 ```
 
+This version works with a 0.2 collector or `retrace_server`.
+
 Commit `gleam.toml` and `manifest.toml` to retain the resolved versions.
 
 ## Quick usage

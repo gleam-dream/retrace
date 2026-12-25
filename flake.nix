@@ -60,7 +60,6 @@
             postgresql_16
             seaweedfs
             curl
-            jq
             poppler-utils
           ];
         };
