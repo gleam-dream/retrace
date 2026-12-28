@@ -32,7 +32,7 @@ Add the frontend and core packages from Hex to `gleam.toml`:
 ```toml
 [dependencies]
 retrace = ">= 0.2.0 and < 0.3.0"
-retrace_frontend = ">= 0.3.0 and < 0.4.0"
+retrace_frontend = ">= 0.4.0 and < 0.5.0"
 ```
 
 This version works with a 0.2 collector or `retrace_server`. The packaged transport
