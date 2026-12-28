@@ -71,7 +71,7 @@ A browser or Tauri application typically starts with these lines in `gleam.toml`
 ```toml
 [dependencies]
 retrace = ">= 0.2.0 and < 0.3.0"
-retrace_frontend = ">= 0.3.0 and < 0.4.0"
+retrace_frontend = ">= 0.4.0 and < 0.5.0"
 ```
 
 A backend uses the core and server packages:
@@ -79,7 +79,7 @@ A backend uses the core and server packages:
 ```toml
 [dependencies]
 retrace = ">= 0.2.0 and < 0.3.0"
-retrace_server = ">= 0.2.0 and < 0.3.0"
+retrace_server = ">= 0.3.0 and < 0.4.0"
 ```
 
 The unpublished [development collector](support/collector/README.md) installs from

@@ -17,7 +17,7 @@ Add the server and core packages from Hex to `gleam.toml`:
 ```toml
 [dependencies]
 retrace = ">= 0.2.0 and < 0.3.0"
-retrace_server = ">= 0.2.0 and < 0.3.0"
+retrace_server = ">= 0.3.0 and < 0.4.0"
 ```
 
 Commit `gleam.toml` and `manifest.toml` to retain the resolved versions.

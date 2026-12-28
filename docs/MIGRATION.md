@@ -1,4 +1,4 @@
-# Migrating `retrace_frontend` after 0.3 (not yet released)
+# Migrating `retrace_frontend` from 0.3 to 0.4
 
 - **`client.Config` has no `endpoint`.** Only `client.start` read it. Remove the first argument:
   `client.Config("basic-outbox", 100, 1_048_576)`. The collector address stays in
@@ -300,7 +300,7 @@ packaged `client.http_transport` still sends none, so use a custom transport as 
   0.1.x clients drain before the host upgrade where those recordings matter.
 - **Browser storage** needs no migration: the IndexedDB schema is unchanged.
 
-## After 0.2.0 (`retrace_server`, not yet released)
+## From 0.2 to 0.3 (`retrace_server`)
 
 - **A damaged stored batch is `CorruptArchive`.** `read` and `read_concurrent` returned
   `InvalidBatch` for a stored batch that matches its digest but no longer validates. They now
