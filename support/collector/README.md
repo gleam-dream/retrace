@@ -14,8 +14,8 @@ from Hex:
 ```toml
 [dependencies]
 retrace = ">= 0.2.0 and < 0.3.0"
-retrace_server = ">= 0.2.0 and < 0.3.0"
-retrace_collector = { git = "https://github.com/gleam-dream/retrace.git", ref = "retrace_collector-v0.2.0", path = "support/collector" }
+retrace_server = ">= 0.3.0 and < 0.4.0"
+retrace_collector = { git = "https://github.com/gleam-dream/retrace.git", ref = "retrace_collector-v0.3.0", path = "support/collector" }
 ```
 
 Commit `gleam.toml` and `manifest.toml` to retain the resolved versions and Git commit.

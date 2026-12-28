@@ -15,7 +15,7 @@ packages = [
   { name = "gleam_crypto", version = "1.6.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "gleam_crypto", source = "hex", outer_checksum = "2DE9E4EF53CF6FEE049D4F765731F7178F7A11AEFAE00EEE63BF7536B354AD3F" },
   { name = "gleam_erlang", version = "1.3.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "gleam_erlang", source = "hex", outer_checksum = "1124AD3AA21143E5AF0FC5CF3D9529F6DB8CA03E43A55711B60B6B7B3874375C" },
   { name = "gleam_http", version = "4.5.0", build_tools = ["gleam"], requirements = ["gleam_stdlib", "splitter"], otp_app = "gleam_http", source = "hex", outer_checksum = "38D7E5698759D44F21436F365259F7015104F6FAFA23181CD0B2BB0E5B67BE2B" },
-  { name = "gleam_httpc", version = "5.0.0", build_tools = ["gleam"], requirements = ["gleam_erlang", "gleam_http", "gleam_stdlib"], otp_app = "gleam_httpc", source = "hex", outer_checksum = "C545172618D07811494E97AAA4A0FB34DA6F6D0061FDC8041C2F8E3BE2B2E48F" },
+  { name = "gleam_httpc", version = "5.1.0", build_tools = ["gleam"], requirements = ["gleam_erlang", "gleam_http", "gleam_stdlib"], otp_app = "gleam_httpc", source = "hex", outer_checksum = "1ADF9492368F4A89D65E9403795BC3605BEF58CC34FE41D38A1B1E235DEEE636" },
   { name = "gleam_json", version = "3.1.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "gleam_json", source = "hex", outer_checksum = "44FDAA8847BE8FC48CA7A1C089706BD54BADCC4C45B237A992EDDF9F2CDB2836" },
   { name = "gleam_otp", version = "1.3.0", build_tools = ["gleam"], requirements = ["gleam_erlang", "gleam_stdlib"], otp_app = "gleam_otp", source = "hex", outer_checksum = "DE4CA6850842F0266EE95317A25DD6A0A0F20CDFAB7C0ADC2E63251D7C3C72EC" },
   { name = "gleam_stdlib", version = "1.0.5", build_tools = ["gleam"], requirements = [], otp_app = "gleam_stdlib", source = "hex", outer_checksum = "CEE5B6C076A85B45F60C585F4316C63EC8B7127C119D5738C3958A9C4D50404E" },
@@ -30,8 +30,8 @@ packages = [
   { name = "pg_types", version = "0.6.0", build_tools = ["rebar3"], requirements = [], otp_app = "pg_types", source = "hex", outer_checksum = "9949A4849DD13408FA249AB7B745E0D2DFDB9532AEE2B9722326E33CD082A778" },
   { name = "pgo", version = "0.20.0", build_tools = ["rebar3"], requirements = ["backoff", "opentelemetry_api", "pg_types"], otp_app = "pgo", source = "hex", outer_checksum = "2F11E6649CEB38E569EF56B16BE1D04874AE5B11A02867080A2817CE423C683B" },
   { name = "pog", version = "4.1.0", build_tools = ["gleam"], requirements = ["exception", "gleam_erlang", "gleam_otp", "gleam_stdlib", "gleam_time", "pgo"], otp_app = "pog", source = "hex", outer_checksum = "E4AFBA39A5FAA2E77291836C9683ADE882E65A06AB28CA7D61AE7A3AD61EBBD5" },
-  { name = "retrace", version = "0.2.0", build_tools = ["gleam"], requirements = ["gleam_json", "gleam_stdlib"], otp_app = "retrace", source = "hex", outer_checksum = "4C2C645FD79B12C3237AD207713943274E3F0BF81B5F1FDCCD51F6523A37EAC3" },
-  { name = "retrace_server", version = "0.2.0", build_tools = ["gleam"], requirements = ["bucket", "exception", "gleam_erlang", "gleam_http", "gleam_httpc", "gleam_json", "gleam_stdlib", "pog", "retrace"], otp_app = "retrace_server", source = "hex", outer_checksum = "CF0ED16230CE9A1E25E146D639F46EA71CFBA7DE422070F2DE37955BD160B10C" },
+  { name = "retrace", version = "0.2.1", build_tools = ["gleam"], requirements = ["gleam_json", "gleam_stdlib"], otp_app = "retrace", source = "hex", outer_checksum = "0481F8C7C210DAB510E55FA73F50A197615DF9035EF7277C25C26BA59CD390B6" },
+  { name = "retrace_server", version = "0.3.0", build_tools = ["gleam"], requirements = ["bucket", "exception", "gleam_erlang", "gleam_http", "gleam_httpc", "gleam_json", "gleam_stdlib", "pog", "retrace"], otp_app = "retrace_server", source = "hex", outer_checksum = "F11A1FCE7BEB315BB2B1866ECE679960A09FE6403A9DCE1FEF48476EA280B22E" },
   { name = "splitter", version = "1.3.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "splitter", source = "hex", outer_checksum = "8F1485306E0D59168A39E12ED8844F9F616EC59C3C63AFCFDAE04DBD68690CBC" },
   { name = "xmb", version = "1.4.1", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "xmb", source = "hex", outer_checksum = "1C4B67ACBFE703122414691A63DC3591AE6FCACF7DC13A78A1C1E96D7B56B757" },
   { name = "xmlm", version = "1.0.1", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "xmlm", source = "hex", outer_checksum = "F23155B6F0B22CB8E09DAD41BB6B1CD036725FD0A80EE25B1D1B14138683A81D" },
@@ -49,4 +49,4 @@ gleeunit = { version = ">= 1.11.0 and < 2.0.0" }
 mist = { version = "== 6.0.3" }
 pog = { version = "== 4.1.0" }
 retrace = { version = ">= 0.2.0 and < 0.3.0" }
-retrace_server = { version = ">= 0.2.0 and < 0.3.0" }
+retrace_server = { version = ">= 0.3.0 and < 0.4.0" }
