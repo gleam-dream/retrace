@@ -229,11 +229,28 @@ pub fn main() -> Nil {
 
 fn archive_loop(db: pog.Connection, store: ObjectStore) -> Nil {
   case retrace_server.archive_next(db, store) {
-    Ok(True) -> archive_loop(db, store)
-    Ok(False) | Error(_) -> {
+    Ok(Some(turn)) -> {
+      report(turn)
+      archive_loop(db, store)
+    }
+    Ok(None) | Error(_) -> {
       process.sleep(1000)
       archive_loop(db, store)
     }
+  }
+}
+
+/// These two outcomes are no errors of the call, and the session stays in
+/// PostgreSQL.
+fn report(turn: retrace_server.Archival) -> Nil {
+  case turn.outcome {
+    retrace_server.ArchiveRefused(key) ->
+      io.println_error("The object store refused " <> key)
+    retrace_server.ArchiveDamaged(key) ->
+      io.println_error("Missing or damaged in the archive: " <> key)
+    retrace_server.BatchesArchived
+    | retrace_server.SegmentTooLarge
+    | retrace_server.SessionChanged -> Nil
   }
 }
 
@@ -245,15 +262,17 @@ fn reply(status: Int, data: json.Json) -> Response(mist.ResponseData) {
   ))
 }
 
+fn archived(archived: Bool) -> Response(mist.ResponseData) {
+  reply(200, json.object([#("archived", json.bool(archived))]))
+}
+
 fn failed(error: retrace_server.Error) -> Response(mist.ResponseData) {
   let status = case error {
     retrace_server.Conflict | retrace_server.OutOfOrder(_, _) -> 409
     retrace_server.InvalidBatch(_) -> 400
     // An upload that cannot prove its session gets the same answer as a
     // missing session, so a refusal does not reveal which sessions exist.
-    retrace_server.NotFound
-    | retrace_server.Deleted
-    | retrace_server.Unauthorized -> 404
+    retrace_server.Deleted | retrace_server.Unauthorized -> 404
     retrace_server.Database(_)
     | retrace_server.Storage(_)
     | retrace_server.UnsupportedSchema(_)
@@ -427,9 +446,21 @@ fn route(
       }
     http.Post, ["", "archive"] ->
       case retrace_server.archive_next(db, store) {
-        Error(reason) -> failed(reason)
-        Ok(archived) ->
-          reply(200, json.object([#("archived", json.bool(archived))]))
+        Error(retrace_server.DatabaseFailed(error)) ->
+          failed(retrace_server.Database(error))
+        Error(retrace_server.StoreUnanswered(..)) ->
+          failed(retrace_server.Storage(retrace_server.Unavailable))
+        Ok(None) -> archived(False)
+        Ok(Some(turn)) ->
+          case turn.outcome {
+            retrace_server.BatchesArchived | retrace_server.SegmentTooLarge ->
+              archived(True)
+            retrace_server.SessionChanged -> archived(False)
+            retrace_server.ArchiveRefused(_) ->
+              failed(retrace_server.Storage(retrace_server.Refused))
+            retrace_server.ArchiveDamaged(_) ->
+              failed(retrace_server.CorruptArchive)
+          }
       }
     _, _ -> reply(404, json.object([#("error", json.string("Not found"))]))
   }
